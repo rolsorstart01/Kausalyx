@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Download } from 'lucide-react'
-import { api, label, type IncidentSummary } from '../api'
-import { useFetch } from '../hooks'
+import { api, label } from '../api'
+import { useAllIncidents, useFetch } from '../hooks'
 import { Empty, ErrorNote, Panel } from '../components/ui'
 
 type Kind = 'technical' | 'executive'
@@ -18,7 +18,7 @@ interface ModelInfo {
 }
 
 export function Reports() {
-  const { data: list } = useFetch<IncidentSummary[]>('/incidents')
+  const { data: list } = useAllIncidents()
   const [iid, setIid] = useState('')
   const [kind, setKind] = useState<Kind>('executive')
   const [text, setText] = useState<string | null>(null)

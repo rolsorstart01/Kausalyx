@@ -96,7 +96,7 @@ Each `--agent name=substring` rule matches a process by name or command line, an
 
 ```powershell
 cd backend
-python -m pytest -q                 # 155 tests: engine correctness, API, auth, workflow, storage, real host collector, analyst, security
+python -m pytest -q                 # 157 tests: engine correctness, API, auth, workflow, storage, real host collector, analyst, security
 python -m kausalyx.training         # refit the anomaly baseline
 python -m kausalyx.evaluation       # in-repo scenario evaluation -> docs/results/evaluation.md
 python -m kausalyx.lab              # real processes + audit-hook collector -> docs/results/lab.json

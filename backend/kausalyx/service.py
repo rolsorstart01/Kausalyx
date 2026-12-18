@@ -168,6 +168,14 @@ class Service:
         holds events the database does not."""
         outbox: list[dict[str, Any]] = []
         with self.db.lock:
+            # checked under the write lock, so a live request and a demo (or a reset) cannot interleave
+            if self.store_holds(simulated=not simulated):
+                raise StoreMixError(
+                    "this event store holds live telemetry; demos run only on a store without live events"
+                    if simulated else
+                    "this event store holds simulated demo data; live telemetry is refused until an operator "
+                    "empties it (python -m kausalyx.admin clear-demo) or the collector is pointed at a separate "
+                    "instance")
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 out = self._ingest_locked(raws, fmt, simulated, outbox)
@@ -471,12 +479,28 @@ class Service:
 
     # ---------------------------------------------------------------- demo
     def reset(self, actor: str) -> None:
-        for t in ("events", "raw_ingest", "incidents", "notifications", "isolation_requests"):
-            self.db.execute(f"DELETE FROM {t}")
-        self.db.set_config("isolated_workloads", [])
-        self.db.audit(actor, "reset_event_store")
-        self.__dict__.pop("_holds", None)
-        self.rebuild()
+        """Empty a demo store. Refused if it holds any live event (checked under the write lock, so live ingest
+        cannot slip in between the check and the delete). Incident anchors are retired rather than deleted: their
+        ids stay reserved (status history is append-only and keeps them), and a re-run demo that reuses event ids
+        cannot match an old anchor and inherit an old incident's id and history."""
+        with self.db.lock:
+            self.__dict__.pop("_holds", None)
+            if self.store_holds(simulated=False):
+                raise StoreMixError("the store holds live telemetry; only a store without live events can be reset")
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                for t in ("events", "raw_ingest", "incidents", "notifications", "isolation_requests"):
+                    self.db.execute(f"DELETE FROM {t}")
+                self.db.execute("UPDATE incident_anchors SET anchor_event = 'retired:' || incident_id "
+                                "WHERE anchor_event NOT LIKE 'retired:%'")
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.set_config("isolated_workloads", [])
+            self.db.audit(actor, "reset_event_store")
+            self.__dict__.pop("_holds", None)
+            self.rebuild()
         self.hub.publish({"type": "reset"})
 
     async def run_demo(self, scenario: str, seed: int, speed: float, actor: str) -> None:
@@ -495,7 +519,11 @@ class Service:
                 if prev_ts is not None and ts > prev_ts:
                     await asyncio.sleep(min((ts - prev_ts) / speed, 2.0))
                 prev_ts = ts
-                self.ingest([raw], simulated=True)
+                try:
+                    self.ingest([raw], simulated=True)
+                except StoreMixError:  # live telemetry arrived meanwhile: stop rather than mix
+                    self.demo_state["stopped"] = "live telemetry arrived; demo stopped"
+                    break
                 self.demo_state["sent"] += 1
                 if self.demo_state["sent"] % 25 == 0:
                     self.hub.publish({"type": "demo", "demo": self.demo_state})
@@ -508,6 +536,10 @@ class Service:
                 "max_single_event_severity": max((s.severity for s in injected), default=Severity.INFO).label,
                 "kausalyx_incidents": caught, "expected": run.expected}}
             self.hub.publish({"type": "demo", "demo": self.demo_state})
+
+
+class StoreMixError(RuntimeError):
+    """Demo and live telemetry would end up in the same event store."""
 
 
 def _iso(ts: float | None) -> str | None:

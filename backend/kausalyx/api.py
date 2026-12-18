@@ -25,7 +25,7 @@ from .correlation import EngineConfig
 from .policy import SandboxPolicy
 from .reports import executive_report, technical_report
 from .response import WorkflowError
-from .service import Service
+from .service import Service, StoreMixError
 
 log = logging.getLogger("kausalyx.api")
 EVAL_DIR = Path(__file__).resolve().parents[2] / "docs" / "results"
@@ -288,7 +288,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, "this event store holds simulated demo data; live telemetry is refused until "
                                      "an operator empties it (python -m kausalyx.admin clear-demo) or the collector "
                                      "is pointed at a separate instance")
-        return svc().ingest(body.events, body.format, simulated=False)
+        try:
+            return svc().ingest(body.events, body.format, simulated=False)
+        except StoreMixError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     # -------------------------------------------------------------- read views
     @app.get("/api/overview")
@@ -559,7 +562,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.reset:
             if u["role"] != "admin":
                 raise HTTPException(403, "only an admin can reset the event store")
-            s.reset(u["username"])
+            try:
+                s.reset(u["username"])
+            except StoreMixError as exc:
+                raise HTTPException(409, str(exc)) from None
         s.demo_task = asyncio.create_task(s.run_demo(body.scenario, body.seed, body.speed, u["username"]))
         return {"started": True}
 

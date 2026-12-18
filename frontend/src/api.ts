@@ -161,6 +161,16 @@ export const api = {
   post: <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {}),
   put: <T>(p: string, b: unknown) => request<T>('PUT', p, b),
   text: (p: string) => request<string>('GET', p, undefined, true),
+  /** Every incident: /incidents returns at most 5,000 per page, so page until a short page arrives. */
+  allIncidents: async (): Promise<IncidentSummary[]> => {
+    const size = 5000
+    const out: IncidentSummary[] = []
+    for (let offset = 0; ; offset += size) {
+      const page = await request<IncidentSummary[]>('GET', `/incidents?limit=${size}&offset=${offset}`)
+      out.push(...page)
+      if (page.length < size) return out
+    }
+  },
 }
 
 export type LiveMessage =

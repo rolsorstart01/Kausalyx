@@ -78,7 +78,7 @@ No automated frontend tests: **Deferred to v1.1**.
 | Criterion | Status | Evidence |
 |---|---|---|
 | CI passes | Met | Run 50400581923 at `cca1b82`: every job passed; the docs commit is checked by the same workflow |
-| All automated tests pass | Met | 155 backend, 28 benchmark; tsc, lint and build |
+| All automated tests pass | Met | 157 backend, 28 benchmark; tsc, lint and build |
 | Clean installation works | Met | CI installs from scratch on Linux, Windows and macOS and builds the image |
 | Deployment instructions work | Met | Docker job in CI; Compose run with the v1 image (healthy, hardened, sign-in, restart); see [DEPLOYMENT.md](DEPLOYMENT.md) |
 | Backup and restore tested | Met | `test_incident_ids_survive_retention_restart_backup_and_restore`, `test_tampered_backup_is_refused` |

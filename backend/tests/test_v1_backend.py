@@ -199,3 +199,40 @@ def test_demo_and_live_data_never_share_a_store(env):
             r = c.post("/api/demo/run", json=body, headers=h)
             assert r.status_code == 409 and "live telemetry" in r.json()["detail"]
     assert admin.main(["clear-demo", "--yes"]) == 1  # refused: live events present
+
+
+def test_store_kind_is_checked_under_the_write_lock(env):
+    """Review finding: the API-level checks could pass before a concurrent request committed. Service.ingest and
+    Service.reset re-check under the write lock, so even a caller that skips the API checks cannot mix demo and
+    live events, and a reset never deletes live telemetry."""
+    from datetime import datetime, timezone
+    from kausalyx.service import Service, StoreMixError
+    s = Service(Settings())
+    ev = {"event_id": "live-lock-1", "timestamp": datetime.now(timezone.utc).isoformat(), "agent_id": "a",
+          "workload_id": "w", "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read",
+          "resource": "/x", "action": "read", "source": "test"}
+    assert s.ingest([ev])["counts"]["accepted"] == 1
+    with pytest.raises(StoreMixError):
+        s.ingest([{**ev, "event_id": "sim-1"}], simulated=True)
+    with pytest.raises(StoreMixError):
+        s.reset("tester")
+    assert s.db.one("SELECT COUNT(*) n FROM events")["n"] == 1
+
+
+def test_demo_reset_retires_incident_anchors(env):
+    """Review finding: a re-run demo reuses event ids, so a kept anchor could hand a new incident an old id and
+    its append-only history. Reset retires anchors; their ids stay reserved and new incidents get new ids."""
+    with TestClient(create_app(Settings())) as c:
+        _, h = login(c)
+        first = {i["id"] for i in run_demo(c, h)["incidents"]}
+        assert first
+        r = c.post("/api/demo/run", json={"scenario": "coordinated_relay_file", "speed": 2000, "reset": True},
+                   headers=h)
+        assert r.status_code == 200
+        for _ in range(200):
+            o = c.get("/api/overview", headers=h).json()
+            if not o["demo"]["running"]:
+                break
+            time.sleep(0.2)
+        second = {i["id"] for i in o["incidents"]}
+        assert second and not (first & second)
