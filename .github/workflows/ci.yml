@@ -119,6 +119,49 @@ jobs:
           python -m kxeval generate dev
           python -m kxeval bench dev --quiet --out "$RUNNER_TEMP/dev.predictions.json"
 
+  # Builds the release image and checks the container the way docker-compose.yml runs it: non-root user,
+  # read-only root filesystem, every capability dropped, health check, data kept across a restart,
+  # and a clean stop on SIGTERM. Test-only secrets are generated inside the job and never stored.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t kausalyx:ci .
+      - name: Run hardened container and check it
+        run: |
+          set -euo pipefail
+          secret=$(openssl rand -hex 32)
+          docker volume create kxci
+          run() {
+            docker run -d --name kx --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+              --tmpfs /tmp:size=64m -v kxci:/data -p 127.0.0.1:8000:8000 \
+              -e KX_JWT_SECRET="$secret" -e KX_ADMIN_PASSWORD=ci-admin-password-1 kausalyx:ci
+            for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8000/api/health && return 0; sleep 1; done
+            docker logs kx; return 1
+          }
+          run
+          test "$(docker exec kx id -u)" = "10001"
+          test "$(docker exec kx sh -c 'grep CapEff /proc/1/status' | awk '{print $2}')" = "0000000000000000"
+          if docker exec kx touch /app/x 2>/dev/null; then echo "root filesystem is writable"; exit 1; fi
+          token=$(curl -fsS -X POST http://127.0.0.1:8000/api/auth/login -H 'content-type: application/json' \
+            -d '{"username":"admin","password":"ci-admin-password-1"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          curl -fsS -X POST http://127.0.0.1:8000/api/demo/run -H "authorization: Bearer $token" \
+            -H 'content-type: application/json' -d '{"scenario":"coordinated_relay_file","speed":2000}' > /dev/null
+          sleep 15
+          before=$(curl -fsS http://127.0.0.1:8000/api/incidents -H "authorization: Bearer $token" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          test "$before" -ge 1
+          start=$(date +%s); docker stop -t 20 kx; echo "stopped in $(( $(date +%s) - start )) s"
+          test "$(docker inspect -f '{{.State.ExitCode}}' kx)" = "0"
+          docker rm kx
+          run
+          after=$(curl -fsS http://127.0.0.1:8000/api/incidents -H "authorization: Bearer $token" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          test "$after" = "$before"
+          echo "incidents kept across restart: $after"
+          docker rm -f kx
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 10
