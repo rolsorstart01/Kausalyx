@@ -36,6 +36,20 @@ Severity is the impact if the threat is exploited, given the controls that exist
 3. Cross-check against a second telemetry source for high-value hosts (threats 2 and 3).
 4. Ship the audit log to append-only storage (threat 14).
 
+## Review, 2026-12-18 (post-validation work)
+
+| # | Threat | Change | Evidence | Residual risk |
+|---|---|---|---|---|
+| 1 | Forged telemetry from an unknown source | **Fixed by default.** `KX_MODE=secure` (the default) turns signature enforcement on; it needs a real `KX_JWT_SECRET`. `KX_MODE=dev` relaxes it and every relaxation is logged at startup, written to the audit log and returned by `/api/config`. | `test_secure_and_dev_modes_*`, `test_unsigned_sources_rejected_*` | Dev mode is still available; the UI and `/api/health` say which mode is running. |
+| 1b | Forged or unsigned event claiming a **keyed** source | **Fixed (new).** Found during the Docker check: such events were stored as `invalid` and still correlated. In secure mode they are now rejected; the raw body is kept in `raw_ingest` as evidence. | `test_forged_or_unsigned_event_from_a_keyed_source_is_rejected_in_secure_mode`; Docker run: unsigned `hostwatch` event rejected, 67 signed events verified | Dev mode still stores them labelled `invalid`. |
+| 2 | Collector loses events before sending | **Reported.** `hostwatch` counts events its HTTP emitter had to drop and reports them in the heartbeat (`dropped_unsent`). Late events that fill a reported sequence gap are reconciled instead of staying counted as loss. | `test_http_emitter_counts_events_it_had_to_drop`, `test_late_event_fills_a_reported_gap_*` | A collector that lies about its own counters is not detected. |
+| 5 | Password guessing | **Fixed.** Login is throttled per address (5/min) and per account (10/min, across addresses). | `test_login_is_throttled_per_account_across_addresses` | In-memory, per process; resets on restart. No token revocation yet. |
+| 6 | Malicious metadata | Plus a nesting limit of 4 levels. | `test_deeply_nested_metadata_is_rejected` | — |
+| 7 | Prompt injection into the analyst | Telemetry can no longer close the `<telemetry>` block (`<` is escaped). Answers that claim an action was taken, call the incident benign or a false positive, or mention an IP or absolute path not in the evidence are rejected. Facts must cite events; hypotheses carry a confidence. | `tests/test_analyst.py` (15 tests); live evaluation in [analyst-evaluation-v2.md](results/analyst-evaluation-v2.md) | Misleading wording built only from real ids and real hosts still passes. |
+| 12 | Secrets in errors | Creating a user no longer echoes database errors (duplicate user → 409, invalid input → 400 with the validation message). | `tests/test_api.py` | — |
+
+Fix priority now: token revocation; cross-checking collectors against a second source; append-only audit storage.
+
 ## Out of scope
 
 Kausalyx does not sandbox agents, block actions in-line or monitor the kernel. It reconstructs and recommends. Containment is a separate, authorised system behind the adapter interface.
