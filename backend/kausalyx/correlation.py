@@ -19,6 +19,7 @@ say "suspected" for that reason, and only a human can confirm an incident.
 from __future__ import annotations
 
 import math
+import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -209,17 +210,29 @@ class CorrelationEngine:
         self.idx_agent: dict[str, list[str]] = defaultdict(list)
         self.recent_tokens: dict[str, deque[str]] = defaultdict(lambda: deque(maxlen=self.SEQ_LEN))
         self.latest_ts = 0.0
+        # Optional stage profiler: set to a dict to accumulate wall seconds per stage (benchmark use only).
+        self.timings: dict[str, float] | None = None
 
     # ------------------------------------------------------------------ public
     def ingest(self, e: Event) -> tuple[ScoredEvent, list[Relationship], Cluster | None]:
         """Process one event. Returns its scores, new relationships and its cluster (if any)."""
+        tm = self.timings
+        t0 = time.perf_counter() if tm is not None else 0.0
         se = self._score(e)
         self.events[e.event_id] = se
         self.latest_ts = max(self.latest_ts, e.ts)
         self._prune()
+        if tm is not None:
+            t1 = time.perf_counter()
+            tm["score"] = tm.get("score", 0.0) + t1 - t0
+            t0 = t1
         rels = self._relate(se)
         self._index(se)
         self.window.append(e.event_id)
+        if tm is not None:
+            t1 = time.perf_counter()
+            tm["relate"] = tm.get("relate", 0.0) + t1 - t0
+            t0 = t1
 
         if not rels and not se.notable:
             return se, [], None
@@ -237,7 +250,13 @@ class CorrelationEngine:
         cluster.events.add(e.event_id)
         for r in rels:
             cluster.edges[r.id] = r
+        if tm is not None:
+            t1 = time.perf_counter()
+            tm["merge"] = tm.get("merge", 0.0) + t1 - t0
+            t0 = t1
         self._rescore(cluster, e.ts)
+        if tm is not None:
+            tm["rescore"] = tm.get("rescore", 0.0) + time.perf_counter() - t0
         return se, rels, cluster
 
     def ingest_many(self, events: Iterable[Event]) -> None:

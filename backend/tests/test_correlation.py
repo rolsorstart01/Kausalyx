@@ -193,3 +193,22 @@ def test_reading_a_handed_off_secret_is_not_by_itself_a_downstream_impact(engine
     engine.ingest(ev("etl", "file_write", "/secret/new.key", 7000))
     engine.ingest(ev("rep", "file_read", "/secret/new.key", 7100))
     assert all(c.classification != Classification.SUSPECTED for c in engine.clusters.values())
+
+
+def test_stage_profiler_is_off_by_default_and_behaviour_neutral():
+    """The optional stage profiler (v0.2) must not change detection; it only accumulates wall time."""
+    from kausalyx import simulator
+    from kausalyx.pipeline import Pipeline
+    from kausalyx.training import load_or_train
+
+    plain = Pipeline(load_or_train(), allow_replay=True)
+    assert plain.timings is None
+    prof = Pipeline(load_or_train(), allow_replay=True)
+    prof.timings = {}
+    for raw in sorted(simulator.build("coordinated_relay_credential", seed=3).raw, key=lambda r: r["timestamp"]):
+        plain.ingest_raw(dict(raw), simulated=True)
+        prof.ingest_raw(dict(raw), simulated=True)
+    assert {i: sorted(s.event_ids) for i, s in plain.incidents.items()} == \
+           {i: sorted(s.event_ids) for i, s in prof.incidents.items()}
+    assert plain.incidents
+    assert {"normalise", "score", "relate"} <= set(prof.timings) and all(v >= 0 for v in prof.timings.values())
