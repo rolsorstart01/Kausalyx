@@ -78,6 +78,7 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
     attack = set(t["attack_event_ids"])
     first_seen: dict[str, float] = {}       # incident id -> delivery time it was first raised
     trigger_ts: dict[str, float] = {}       # incident id -> event time of the event that raised it
+    first_signal: float | None = None       # first delivery time an attack event sits in a cross-agent chain
     baseline_alert_attack = baseline_alert_other = 0
     first_baseline_hit: float | None = None
     t_start = time.perf_counter()
@@ -93,6 +94,12 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
                     first_baseline_hit = first_baseline_hit or deliver_t
                 else:
                     baseline_alert_other += 1
+        if first_signal is None:
+            for se in res.scored:
+                c = pipe.engine.cluster_of(se.event.event_id) if se.event.event_id in attack else None
+                if c is not None and len(c.agents) >= 2 and c.classification != "isolated_anomaly":
+                    first_signal = deliver_t
+                    break
         for iid in res.incidents_created:
             first_seen.setdefault(iid, deliver_t)
             real = [x.event.ts for x in res.scored if x.event.category.value != "collector"]
@@ -144,6 +151,7 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
         rec["match"] = {
             "latency_s": round(best["raised_at"] - t["first_attack_t"], 1) if best["raised_at"] is not None else None,
             "latency_chain_s": structural,
+            "first_signal_s": round(first_signal - t["first_attack_t"], 1) if first_signal is not None else None,
             "attack_span_s": round(t["last_attack_t"] - t["first_attack_t"], 1),
             "event_recall": round(best["attack_events"] / max(1, len(delivered_attack)), 3),
             "event_precision": round(best["attack_events"] / best["n_events"], 3),
@@ -220,7 +228,12 @@ def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
             "fp": "negative run with any incident", "recall": "tp / positive runs", "fpr": "fp / negative runs",
             "precision": "tp / (tp + fp), run level", "f1": "2tp / (2tp + fp + fn)",
             "latency_s": "delivery time the matching incident was first raised minus true time of the first attack event "
-                         "(over detected runs)", "ci": "Wilson 95% interval"},
+                         "(over detected runs)",
+            "latency_event_time_s": "observed timestamp of the event that raised the incident minus observed timestamp "
+                                    "of the first delivered attack event: the part of latency spent waiting for the "
+                                    "chain itself to happen (per-host skew of up to 20 s blurs it)",
+            "first_signal_s": "delivery time an attack event first sat in a cross-agent cluster at related-activity "
+                              "level or above, minus true time of the first attack event (earliest analyst-visible lead)", "ci": "Wilson 95% interval"},
         "kausalyx": {"tp": tp, "fn": len(pos) - tp, "fp": fp, "tn": len(neg) - fp, "recall": _rate(tp, len(pos)),
                      "recall_ci": wilson(tp, len(pos)), "fpr_ci": wilson(fp, len(neg)), "f1": _f1(tp, fp, len(pos) - tp),
                      "p90_latency_s": _pct(lat, 0.90), "p95_latency_s": _pct(lat, 0.95),
@@ -229,6 +242,10 @@ def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
                      "incident_precision": _rate(true_incidents, all_incidents),
                      "median_latency_s": _med([m["latency_s"] for m in matches if m["latency_s"] is not None]),
                      "median_attack_span_s": _med([m["attack_span_s"] for m in matches]),
+                     "median_latency_event_time_s": _med([m["latency_chain_s"] for m in matches
+                                                          if m.get("latency_chain_s") is not None]),
+                     "median_first_signal_s": _med([m["first_signal_s"] for m in matches
+                                                    if m.get("first_signal_s") is not None]),
                      "median_event_recall": _med([m["event_recall"] for m in matches]),
                      "median_event_precision": _med([m["event_precision"] for m in matches]),
                      "median_agent_recall": _med([m["agent_recall"] for m in matches]),

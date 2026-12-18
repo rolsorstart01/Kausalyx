@@ -140,6 +140,12 @@ class Cluster:
     crossed_at_event_ts: float | None = None  # event-time when it became a provisional incident
     impact: list[str] = field(default_factory=list)  # impact indicators among the evidential events
     notes: list[str] = field(default_factory=list)   # context for an analyst (why it was or was not raised)
+    # How much of the chain was seen: confirmed_observed | partially_observed | inferred | unverified_hypothesis
+    chain_status: str = "unverified_hypothesis"
+    unobserved: list[str] = field(default_factory=list)  # stages / telemetry the chain lacks; never filled in
+
+
+IDENTITY_RULES = frozenset({"data_handoff", "permission_enables", "credential_reuse", "process_lineage"})
 
 
 class _UnionFind:
@@ -471,9 +477,14 @@ class CorrelationEngine:
 
         violations = any(f.kind in ("policy_violation", "sandbox_boundary") for m in members for f in m.findings)
         cfg = self.cfg
+        handoff_then_impact = self._handoff_then_impact(c)
         if c.classification == Classification.CONFIRMED:
             pass  # human decision is never overwritten
         elif len(c.agents) >= 2 and progression >= cfg.min_progression and c.score >= cfg.suspect_score and c.impact:
+            c.classification = Classification.SUSPECTED
+        elif handoff_then_impact and progression >= 2 and c.score >= cfg.related_score:
+            # Incomplete chain: fewer ordered stages than min_progression, but an observed identity link
+            # between agents and then an impact on the receiving side. Raised and labelled partial.
             c.classification = Classification.SUSPECTED
         elif violations:
             c.classification = Classification.VIOLATION
@@ -481,6 +492,7 @@ class CorrelationEngine:
             c.classification = Classification.RELATED
         else:
             c.classification = Classification.ISOLATED
+        self._chain_label(c, progression, members)
         if c.classification == Classification.SUSPECTED and c.crossed_at_event_ts is None:
             c.crossed_at_event_ts = now_ts
         multi_stage = len(c.agents) >= 2 and progression >= cfg.min_progression and c.score >= cfg.suspect_score
@@ -490,18 +502,48 @@ class CorrelationEngine:
                     "This pattern fits a planned operation such as a configuration rollout; it is kept as related "
                     "activity and is raised if an impact indicator joins it."])
 
+    def _handoff_then_impact(self, c: Cluster) -> list[str]:
+        """Observed cross-agent identity links followed by an impact on the receiving agent, at or after it."""
+        impact_ids = {i.split(":", 1)[0] for i in c.impact}
+        impacts = [self.events[i].event for i in impact_ids if i in self.events]
+        out = []
+        for r in c.edges.values():
+            if r.rule not in IDENTITY_RULES or r.basis != "observed":
+                continue
+            a, b = self.events[r.a].event, self.events[r.b].event
+            if a.agent_id == b.agent_id:
+                continue
+            # the impact must be a further act by the receiver, not the hand-off itself (reading a rotated key)
+            if any(x.agent_id == b.agent_id and x.event_id != b.event_id and x.ts >= b.ts - self.cfg.skew_s
+                   for x in impacts):
+                out.append(r.id)
+        return out
+
+    def _chain_label(self, c: Cluster, progression: int, members: list[ScoredEvent]) -> None:
+        cross = [r for r in c.edges.values()
+                 if self.events[r.a].event.agent_id != self.events[r.b].event.agent_id]
+        observed = [r for r in cross if r.basis == "observed" and r.rule in IDENTITY_RULES]
+        if len(c.agents) >= 2 and progression >= self.cfg.min_progression and observed:
+            c.chain_status = "confirmed_observed"
+        elif len(c.agents) >= 2 and observed:
+            c.chain_status = "partially_observed"
+        elif cross:
+            c.chain_status = "inferred"
+        else:
+            c.chain_status = "unverified_hypothesis"
+        seen = set(c.stages)
+        lo = min((STAGES.index(x) for x in seen), default=None)
+        hi = max((STAGES.index(x) for x in seen), default=None)
+        missing = [f"stage {x} not observed" for x in STAGES[lo:hi + 1] if x not in seen] if lo is not None else []
+        gaps = sorted({m.event.agent_id for m in members
+                       if any(f.kind in ("telemetry_gap", "collector_silent") for f in m.findings)})
+        c.unobserved = missing + [f"telemetry gap reported for {a}: events may be missing, not absent"
+                                  for a in gaps]
+
     def _impacts(self, evidential: list[ScoredEvent], edges: dict[str, Relationship],
                  members: list[ScoredEvent]) -> list[str]:
         """Observed facts that give a chain consequence. Without one, coordination alone is not raised."""
         out: list[str] = []
-        # Three or more agents using one credential is how a provisioned fleet identity looks; a stolen
-        # credential usually moves from its owner to one other agent. Fleet use stays evidence of a
-        # relationship but is not by itself an impact.
-        cred_users: dict[str, set[str]] = defaultdict(set)
-        for m in members:
-            cred = m.event.metadata.get("credential_id")
-            if cred:
-                cred_users[str(cred)].add(m.event.agent_id)
         for m in evidential:
             e = m.event
             unusual = m.novel or m.rarity >= 0.5
@@ -522,9 +564,15 @@ class CorrelationEngine:
             ev = dict(r.evidence)
             if r.rule == "process_lineage":
                 out.append(f"{r.b}: process started across a sandbox boundary")
-            elif (r.rule == "credential_reuse" and not ev.get("shared_in_baseline")
-                  and len(cred_users[str(ev.get("credential_id"))]) < 3):
-                out.append(f"{r.b}: credential {ev.get('credential_id')} moved to an agent outside its baseline users")
+            elif r.rule == "credential_reuse" and not ev.get("shared_in_baseline"):
+                # Theft looks like a credential with established owners turning up in another role. A credential
+                # the baseline never saw is newly provisioned (e.g. a deployment identity): evidence of a
+                # relationship, but not by itself a consequence.
+                owners = self.baseline.credential_roles.get(str(ev.get("credential_id")), set())
+                user_role = role_of(self.events[r.b].event)
+                if owners and user_role not in owners:
+                    out.append(f"{r.b}: credential {ev.get('credential_id')} used by role {user_role}, "
+                               f"outside its baseline owners ({', '.join(sorted(owners))})")
         return sorted(set(out))
 
     # ------------------------------------------------------------ explanation

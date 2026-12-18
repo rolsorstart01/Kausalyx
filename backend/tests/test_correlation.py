@@ -174,3 +174,22 @@ def test_coordination_without_impact_is_kept_as_related_with_a_reason(engine):
     # the same chain becomes an incident once one member sends data to a new external destination
     engine.ingest(ev("other", "net_connect", "203.0.113.9:443", t + 20, cat="network"))
     assert any(c.classification == Classification.SUSPECTED and c.impact for c in engine.clusters.values())
+
+
+def test_incomplete_chain_with_handoff_then_downstream_impact_is_raised_as_partial(engine):
+    from kausalyx.correlation import Classification
+    # two observed stages only (staging -> egress): A stages a file, B reads it then contacts a new host
+    engine.ingest(ev("etl", "file_write", "/tmp/x/pack.tgz", 7000))
+    engine.ingest(ev("rep", "file_read", "/tmp/x/pack.tgz", 7200))
+    engine.ingest(ev("rep", "net_connect", "203.0.113.77:443", 7210, cat="network"))
+    c = next(c for c in engine.clusters.values() if len(c.agents) == 2)
+    assert c.classification == Classification.SUSPECTED
+    assert c.chain_status == "partially_observed"
+    assert any("not observed" in u for u in c.unobserved)   # gaps are named, never filled in
+
+
+def test_reading_a_handed_off_secret_is_not_by_itself_a_downstream_impact(engine):
+    from kausalyx.correlation import Classification
+    engine.ingest(ev("etl", "file_write", "/secret/new.key", 7000))
+    engine.ingest(ev("rep", "file_read", "/secret/new.key", 7100))
+    assert all(c.classification != Classification.SUSPECTED for c in engine.clusters.values())
