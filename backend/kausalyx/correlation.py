@@ -203,6 +203,8 @@ class _UnionFind:
 
 
 def _decay(dt: float, tau: float) -> float:
+    """Time decay of a relationship; `dt` is the target's event time minus the source's.
+    Negative gaps (within clock skew) count as simultaneous."""
     return math.exp(-max(dt, 0.0) / tau)
 
 
@@ -369,11 +371,27 @@ class CorrelationEngine:
     def _rel(self, a: ScoredEvent, b: ScoredEvent, rule: str, base: float, basis: str, tau: float,
              **evidence: Any) -> Relationship | None:
         dt = b.event.ts - a.event.ts
-        strength = base * _decay(dt, tau)
+        # Edges are oriented by event time, so a gap below -skew_s is left only by structural rules
+        # (process lineage). It decays on its size rather than getting full strength.
+        strength = base * _decay(abs(dt) if dt < -self.cfg.skew_s else dt, tau)
         if strength < self.cfg.min_edge:
             return None
         return Relationship(a.event.event_id, b.event.event_id, rule, strength, basis,
                             tuple(sorted((evidence | {"dt_seconds": round(dt, 3)}).items())))
+
+    def _in_time_order(self, a: ScoredEvent, b: ScoredEvent) -> tuple[ScoredEvent, ScoredEvent]:
+        """(earlier, later) by event time; within `skew_s` the given order stands.
+
+        Candidates are looked up by the new event's own time window, and a late arrival can have
+        partners that happened after it. Every directed relationship must point forward in event
+        time, whatever the arrival order.
+        """
+        return (a, b) if a.event.ts <= b.event.ts + self.cfg.skew_s else (b, a)
+
+    def _not_after(self, cands: list[ScoredEvent], e: Event) -> list[ScoredEvent]:
+        """Candidates that did not happen after `e` (beyond clock skew)."""
+        limit = e.ts + self.cfg.skew_s
+        return [x for x in cands if x.event.ts <= limit]
 
     def _relate(self, b: ScoredEvent) -> list[Relationship]:
         e = b.event
@@ -394,7 +412,7 @@ class CorrelationEngine:
                 continue
             near = abs(e.ts - ae.ts) <= cfg.window_s
             # Orient by event time, not arrival: a delayed write must still link to the read it enabled.
-            w, r = (a, b) if ae.ts <= e.ts + cfg.skew_s else (b, a)
+            w, r = self._in_time_order(a, b)
             if w.event.event_type in WRITE_TYPES and r.event.event_type in READ_TYPES:
                 # A handoff between roles that normally exchange this family of files is routine.
                 expected = 0.25 + 0.75 * r.rarity
@@ -408,38 +426,43 @@ class CorrelationEngine:
                 continue  # co-access without a handoff is only meaningful close together
             elif e.category == Category.NETWORK and ae.category == Category.NETWORK:
                 rare = min(a.rarity, b.rarity)
-                keep(self._rel(a, b, "shared_endpoint", 0.55 * (0.3 + 0.7 * rare), "observed", cfg.tau_s,
+                keep(self._rel(w, r, "shared_endpoint", 0.55 * (0.3 + 0.7 * rare), "observed", cfg.tau_s,
                                resource=e.resource, rarity=round(rare, 3),
-                               detail=f"{ae.agent_id} and {e.agent_id} both contacted {e.resource}"))
+                               detail=f"{w.event.agent_id} and {r.event.agent_id} both contacted {e.resource}"))
             else:
                 rare = min(a.rarity, b.rarity)
-                keep(self._rel(a, b, "shared_resource", 0.50 * rare, "observed", cfg.tau_s,
+                keep(self._rel(w, r, "shared_resource", 0.50 * rare, "observed", cfg.tau_s,
                                resource=e.resource, rarity=round(rare, 3),
-                               detail=f"{ae.agent_id} and {e.agent_id} both accessed rarely-shared {e.resource}"))
+                               detail=f"{w.event.agent_id} and {r.event.agent_id} both accessed rarely-shared "
+                                      f"{e.resource}"))
         # 1b. different objects in the same location that neither role normally uses (inferred)
         if b.notable and b.novel and e.resource:
             for a in self._candidates(self.idx_family, resource_family(e), ref_ts=e.ts):
                 ae = a.event
                 if ae.agent_id == e.agent_id or resource_key(ae) == rkey:
                     continue
-                keep(self._rel(a, b, "colocated_novel_activity", 0.45 * min(a.rarity, b.rarity), "inferred",
-                               cfg.handoff_tau_s, family=resource_family(e), a_resource=ae.resource, resource=e.resource,
-                               detail=f"{ae.agent_id} and {e.agent_id} both touched {resource_family(e).split(':', 1)[1]}, "
-                                      "a location neither role uses in the baseline"))
+                x, y = self._in_time_order(a, b)
+                keep(self._rel(x, y, "colocated_novel_activity", 0.45 * min(a.rarity, b.rarity), "inferred",
+                               cfg.handoff_tau_s, family=resource_family(e), a_resource=x.event.resource,
+                               resource=y.event.resource,
+                               detail=f"{x.event.agent_id} and {y.event.agent_id} both touched "
+                                      f"{resource_family(e).split(':', 1)[1]}, a location neither role uses in the baseline"))
         # 2. credential reuse across agents
         cred = str(e.metadata.get("credential_id", "") or "")
         for a in self._candidates(self.idx_credential, cred, cfg.identity_window_s, e.ts):
             if a.event.agent_id != e.agent_id:
+                x, y = self._in_time_order(a, b)
                 # A deployment identity both roles already use in the baseline is weak evidence.
-                routine = self.baseline.credential_shared_normally(cred, role_of(a.event), role_of(e))
-                keep(self._rel(a, b, "credential_reuse", 0.85 * (0.3 if routine else 1.0), "observed",
+                routine = self.baseline.credential_shared_normally(cred, role_of(x.event), role_of(y.event))
+                keep(self._rel(x, y, "credential_reuse", 0.85 * (0.3 if routine else 1.0), "observed",
                                cfg.identity_tau_s, credential_id=cred, shared_in_baseline=routine,
-                               detail=f"credential {cred} seen with {a.event.agent_id} then {e.agent_id}"
+                               detail=f"credential {cred} seen with {x.event.agent_id} then {y.event.agent_id}"
                                       + (" (both roles use it in the baseline)" if routine else "")))
         # 3. DNS answer followed by a connection to that address
         if e.category == Category.NETWORK:
             ip = e.resource.split(":")[0]
-            for a in self._candidates(self.idx_ip_from_dns, ip, ref_ts=e.ts):
+            # Only answers given before the connection can explain it.
+            for a in self._not_after(self._candidates(self.idx_ip_from_dns, ip, ref_ts=e.ts), e):
                 same = a.event.agent_id == e.agent_id
                 keep(self._rel(a, b, "dns_resolution", 0.45 if same else 0.6, "observed", cfg.tau_s, ip=ip,
                                domain=a.event.resource,
@@ -460,9 +483,10 @@ class CorrelationEngine:
                                       f"from {pe.sandbox_id}"))
         # 5. same agent's notable steps form its own chain
         if b.notable:
-            prev = [x for x in self._candidates(self.idx_agent, e.agent_id, ref_ts=e.ts) if x.notable]
+            prev = [x for x in self._not_after(self._candidates(self.idx_agent, e.agent_id, ref_ts=e.ts), e)
+                    if x.notable]
             if prev:
-                a = prev[-1]
+                a = max(prev, key=lambda x: x.event.ts)  # latest by event time, not by arrival
                 keep(self._rel(a, b, "followed", 0.5, "observed", 300.0,
                                detail=f"next notable step by {e.agent_id}"))
         # 6. similar action sequences on different agents (inferred)
@@ -473,9 +497,10 @@ class CorrelationEngine:
                     continue
                 theirs = _bigrams(tuple(toks))
                 sim = len(mine & theirs) / max(1, len(mine | theirs))
-                last = [x for x in self._candidates(self.idx_agent, agent, ref_ts=e.ts) if x.notable]
+                last = [x for x in self._not_after(self._candidates(self.idx_agent, agent, ref_ts=e.ts), e)
+                        if x.notable]
                 if sim >= 0.5 and last:
-                    keep(self._rel(last[-1], b, "sequence_similarity", 0.45 * sim, "inferred", cfg.tau_s,
+                    keep(self._rel(max(last, key=lambda x: x.event.ts), b, "sequence_similarity", 0.45 * sim, "inferred", cfg.tau_s,
                                    similarity=round(sim, 3),
                                    detail=f"{e.agent_id} repeats {agent}'s recent action sequence"))
         return [r for r in out.values() if r.a != r.b]
