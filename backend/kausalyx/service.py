@@ -92,12 +92,15 @@ class Service:
         """Fresh pipeline from current config, then replay stored events."""
         self.pipeline = Pipeline(self.baseline, EngineConfig.from_dict(self.db.get_config("engine", {})),
                                  self.policies(), self.settings.collector_keys, allow_replay=self.settings.allow_replay,
-                                 known=self.db.known_event)
+                                 known=self.db.known_event, max_age_s=self.settings.max_event_age_s or None)
         self._seq = self.db.next_ingest_seq()
         n = 0
         for body in self.db.iter_events():
             ev = Event.model_validate(body)
             self.pipeline.normaliser._remember(self.pipeline.normaliser._seen_ids, ev.event_id)
+            seq, inst = ev.metadata.get("seq"), ev.metadata.get("collector_instance")
+            if isinstance(seq, int) and inst:  # v1: rebuild the sequence ledger so replay refusal survives a restart
+                self.pipeline.normaliser.sequences.observe(f"{ev.source}/{inst}", seq)
             self.pipeline.ingest_event(ev)
             n += 1
         for row in self.db.all("SELECT id FROM incidents WHERE confirmed=1"):
@@ -143,7 +146,9 @@ class Service:
         c.update(source=e.source, host_id=e.host_id, last_seen=e.ts, integrity=e.integrity.value)
         if e.event_type == "collector_heartbeat":
             c.update(capabilities=e.metadata.get("capabilities", {}), counters=e.metadata.get("counters", {}),
-                     heartbeat_s=e.metadata.get("heartbeat_s"), agents=e.metadata.get("agents", []))
+                     heartbeat_s=e.metadata.get("heartbeat_s"), agents=e.metadata.get("agents", []),
+                     last_heartbeat=e.ts, delivery=e.metadata.get("delivery"), version=e.metadata.get("version"),
+                     platform=e.metadata.get("platform"), collector_config=e.metadata.get("config"))
 
     def collector_health(self) -> list[dict[str, Any]]:
         """What each collector reported, whether it is still reporting and what it says it cannot see."""
@@ -155,7 +160,13 @@ class Service:
             limit = 3 * float(c.get("heartbeat_s") or 60)
             status = ("silent" if c["instance"] in silent else "stale" if age is None or age > limit else "reporting")
             seq = self._sequence_health(c)
+            hb = c.get("last_heartbeat")
+            dl = c.get("delivery") or {}
             out.append(c | {"age_s": None if age is None else round(age, 1), "status": status,
+                            "heartbeat_age_s": None if hb is None else round(now - hb, 1),
+                            "queue_depth": dl.get("queue_depth"), "delivery_failures": dl.get("delivery_failures"),
+                            "reconnect_state": ("delivering" if dl.get("connected") else "retrying"
+                                                if dl.get("connected") is False else "unknown"),
                             "missing_events": c.get("missing_events", 0),
                             # of the reported missing numbers, how many later arrived and how many still have not
                             "late_filled_events": seq["late_filled"], "still_missing_events": seq["outstanding"],

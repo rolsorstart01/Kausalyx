@@ -47,8 +47,8 @@ class IngestResult:
 class Pipeline:
     def __init__(self, baseline: Baseline, config: EngineConfig | None = None,
                  policies: dict[str, SandboxPolicy] | None = None, collector_keys: dict[str, bytes] | None = None,
-                 allow_replay: bool = False, silence_s: float = 240.0, known=None):
-        self.normaliser = Normaliser(collector_keys, allow_replay=allow_replay, known=known)
+                 allow_replay: bool = False, silence_s: float = 240.0, known=None, max_age_s: float | None = None):
+        self.normaliser = Normaliser(collector_keys, allow_replay=allow_replay, known=known, max_age_s=max_age_s)
         self.engine = CorrelationEngine(baseline, config, policies)
         self.silence_s = silence_s
         self.incidents: dict[str, IncidentState] = {}

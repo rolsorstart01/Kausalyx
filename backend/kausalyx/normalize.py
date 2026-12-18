@@ -84,9 +84,12 @@ class NormaliseResult:
 
 class Normaliser:
     def __init__(self, collector_keys: dict[str, bytes] | None = None, allow_replay: bool = False,
-                 known: Callable[[str, str], str | None] | None = None):
+                 known: Callable[[str, str], str | None] | None = None, max_age_s: float | None = None):
         self.collector_keys = collector_keys or {}
         self.allow_replay = allow_replay
+        # v1: events older than this are refused (live ingest only; None disables). A captured stream cannot be
+        # replayed weeks later, and retention never has to accept events older than it keeps.
+        self.max_age_s = max_age_s
         # Optional authoritative duplicate check (the service passes a lookup against stored events), used when
         # the bounded in-memory memory below does not know an id or content hash.
         self.known = known
@@ -132,6 +135,9 @@ class Normaliser:
             skew = event.ts - datetime.now(timezone.utc).timestamp()
             if skew > MAX_FUTURE_SKEW_S:
                 return NormaliseResult(None, "rejected", f"timestamp {skew:.0f}s in the future")
+            if self.max_age_s is not None and -skew > self.max_age_s:
+                return NormaliseResult(None, "rejected", f"timestamp {-skew:.0f}s old; events older than "
+                                                         f"{self.max_age_s:.0f}s are refused (KX_MAX_EVENT_AGE_S)")
 
         if event.event_id in self._seen_ids:
             return NormaliseResult(None, "duplicate", "event_id already ingested")
@@ -140,14 +146,21 @@ class Normaliser:
             return NormaliseResult(None, "duplicate", "identical content already ingested")
         if self.known is not None and (why := self.known(event.event_id, h)):
             return NormaliseResult(None, "duplicate", why)
+        derived = self._sequence_check(event, simulated)
+        if derived is None:
+            return NormaliseResult(None, "rejected", "sequence number already seen for this signed collector stream "
+                                                     "under a different event id (replay)")
         self._remember(self._seen_ids, event.event_id)
         self._remember(self._seen_hashes, h)
-
-        derived = self._sequence_check(event, simulated)
         return NormaliseResult(event, "accepted", derived=derived, content_hash=h)
 
-    def _sequence_check(self, event: Event, simulated: bool) -> list[Event]:
-        """Collectors number their events; a jump means telemetry was lost."""
+    def _sequence_check(self, event: Event, simulated: bool) -> list[Event] | None:
+        """Collectors number their events; a jump means telemetry was lost.
+
+        Returns None to refuse a replay: a signature-verified event whose sequence number was already used on
+        its stream (and is not an outstanding gap being filled late). The same event re-sent by a collector
+        after a failed POST keeps its event id and is caught earlier as a duplicate; a verified record with a
+        fresh id and a used number can only be a captured record replayed with a new id."""
         seq = event.metadata.get("seq")
         instance = event.metadata.get("collector_instance")
         if not isinstance(seq, int) or not instance:
@@ -155,6 +168,8 @@ class Normaliser:
         stream = f"{event.source}/{instance}"
         last = self.sequences.streams[stream].high if stream in self.sequences.streams else None
         kind, missing = self.sequences.observe(stream, seq)
+        if kind == "stale" and event.integrity == Integrity.VERIFIED:
+            return None
         if kind != "gap":
             return []  # in order, a late event filling a reported gap, or a stale number
         return [

@@ -97,6 +97,73 @@ class Destination(BaseModel):
     enabled: bool = True
 
 
+RATE_TABLE_MAX = 10_000
+
+
+def rate_window(table: dict[str, deque[float]], key: str, span: float = 60.0) -> deque[float]:
+    """The key's hits within `span` seconds. v1: tables are bounded; past RATE_TABLE_MAX keys, idle keys are dropped
+    and then the oldest-inserted ones, so a flood of distinct addresses or user names cannot grow memory without
+    limit (the cost is forgetting some throttling state under such a flood)."""
+    now = time.time()
+    if len(table) > RATE_TABLE_MAX:
+        for k in [k for k, q in table.items() if not q or q[-1] < now - span]:
+            del table[k]
+        while len(table) > RATE_TABLE_MAX:
+            del table[next(iter(table))]
+    q = table[key]
+    while q and q[0] < now - span:
+        q.popleft()
+    return q
+
+
+class BodyLimit:
+    """v1: refuse request bodies above `limit` bytes with 413, before they are parsed.
+
+    Pure ASGI. A declared Content-Length above the limit is refused up front. Otherwise the body is read here
+    (counting, so a chunked or under-declared body cannot pass the limit) and handed on in one message; at most
+    `limit` bytes are ever buffered."""
+
+    def __init__(self, app: Any, limit: int) -> None:
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            return await self.app(scope, receive, send)
+        msg = f"request body larger than {self.limit} bytes (KX_MAX_BODY_BYTES)"
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None and not declared.isdigit():
+            return await self._reject(send, 400, "invalid content-length")
+        if declared is not None and int(declared) > self.limit:
+            return await self._reject(send, 413, msg)
+        body = bytearray()
+        while True:
+            m = await receive()
+            if m["type"] == "http.disconnect":
+                return
+            body += m.get("body", b"")
+            if len(body) > self.limit:
+                return await self._reject(send, 413, msg)
+            if not m.get("more_body"):
+                break
+        done = False
+
+        async def replay() -> dict:
+            nonlocal done
+            if not done:
+                done = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+    @staticmethod
+    async def _reject(send: Any, status: int, detail: str) -> None:
+        body = json.dumps({"detail": detail}).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
 # ------------------------------------------------------------------ app factory
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
@@ -117,6 +184,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             svc.demo_task.cancel()
 
     app = FastAPI(title="Kausalyx", version=__version__, lifespan=lifespan)
+    app.add_middleware(BodyLimit, limit=settings.max_body_bytes)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False,
                        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["authorization", "content-type"])
 
@@ -156,15 +224,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     failures: dict[str, deque[float]] = defaultdict(deque)
     ingest_hits: dict[str, deque[float]] = defaultdict(deque)
 
+
     # -------------------------------------------------------------- auth
     @app.post("/api/auth/login")
     def login(body: Login, request: Request) -> dict[str, Any]:
         ip = request.client.host if request.client else "?"
         # Throttle per address and per account, so spreading guesses over many addresses does not help.
-        buckets = [failures[f"ip:{ip}"], failures[f"user:{body.username.lower()}"]]
-        for f in buckets:
-            while f and f[0] < time.time() - 60:
-                f.popleft()
+        buckets = [rate_window(failures, f"ip:{ip}"), rate_window(failures, f"user:{body.username.lower()}")]
         if len(buckets[0]) >= 5 or len(buckets[1]) >= 10:
             raise HTTPException(429, "too many failed attempts; wait a minute")
         row = svc().db.one("SELECT * FROM users WHERE username=?", (body.username,))
@@ -190,9 +256,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def ingest(body: IngestBody, request: Request,
                x_kausalyx_ingest_token: str | None = Header(default=None)) -> dict[str, Any]:
         ip = request.client.host if request.client else "?"
-        hits = ingest_hits[ip]
-        while hits and hits[0] < time.time() - 60:
-            hits.popleft()
+        hits = rate_window(ingest_hits, ip)
         if len(hits) >= settings.ingest_rate_per_min:
             raise HTTPException(429, "ingest rate limit exceeded; batch events or slow down")
         hits.append(time.time())

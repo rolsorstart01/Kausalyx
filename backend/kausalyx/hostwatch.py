@@ -27,9 +27,11 @@ import hashlib
 import itertools
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -40,7 +42,7 @@ from typing import Any
 
 import psutil
 
-from . import integrity
+from . import __version__, integrity
 
 SOURCE = "hostwatch"
 CAPABILITIES = {
@@ -76,7 +78,9 @@ class HostWatch:
         self.matcher, self.emit_raw, self.key = AgentMatcher(agents), emit, key
         self.watch, self.configs = [Path(w) for w in watch], [Path(c) for c in configs]
         self.host = host_id or socket.gethostname()
-        self.instance = f"{SOURCE}@{self.host}:{os.getpid()}"
+        # v1: a random start nonce, so a restarted collector that gets the same pid (e.g. pid 1 in a container)
+        # starts a new sequence stream instead of reusing numbers the server has already seen
+        self.instance = f"{SOURCE}@{self.host}:{os.getpid()}:{secrets.token_hex(4)}"
         self.seq = itertools.count(1)
         self.interval, self.heartbeat_s = interval, heartbeat_s
         self.owner: dict[int, str] = {}            # pid -> agent name for every process in an agent tree
@@ -258,7 +262,12 @@ class HostWatch:
                   capabilities=CAPABILITIES, counters={**self.counts,
                                                        "dropped_unsent": int(getattr(self.emit_raw, "dropped", 0))},
                   heartbeat_s=self.heartbeat_s,
-                  agents=sorted(set(self.owner.values())))
+                  agents=sorted(set(self.owner.values())),
+                  # v1 health: delivery state as the collector sees it, its version and configuration (no secrets)
+                  delivery=dict(getattr(self.emit_raw, "state", {}) or {"mode": "stdout"}),
+                  version=__version__, platform=sys.platform,
+                  config={"interval_s": self.interval, "watch_dirs": len(self.watch), "config_files": len(self.configs),
+                          "agent_rules": len(self.matcher.rules), "signed": self.key is not None})
 
     def poll(self) -> None:
         self.counts["polls"] += 1
@@ -293,6 +302,10 @@ def http_emitter(url: str, token: str, batch: int = 50, max_age_s: float = 2.0, 
     """
     buf: list[dict[str, Any]] = []
     oldest: list[float] = []  # enqueue time of buf[0], if any
+    # v1: delivery health reported in each heartbeat (the heartbeat itself is sent only once delivery works again,
+    # so the server sees the failures that happened while it was unreachable)
+    state: dict[str, Any] = {"mode": "http", "queue_depth": 0, "delivery_failures": 0, "consecutive_failures": 0,
+                             "connected": None, "last_success_wall": None, "last_error": None}
 
     def flush() -> None:
         if not buf:
@@ -303,10 +316,17 @@ def http_emitter(url: str, token: str, batch: int = 50, max_age_s: float = 2.0, 
         try:
             urllib.request.urlopen(req, timeout=10).read()
             del buf[:500]
-        except OSError:
+            state.update(connected=True, consecutive_failures=0, last_success_wall=round(time.time(), 3))
+        except OSError as exc:
             over = max(0, len(buf) - 5000)
             del buf[:over]  # keep at most 5000 pending; the dropped ones show up as a seq gap
             emit.dropped += over  # type: ignore[attr-defined]  # reported in the next heartbeat
+            # the error class and HTTP status only: never the URL's credentials or the token
+            code = getattr(exc, "code", None)
+            state.update(connected=False, last_error=f"{type(exc).__name__}{f' {code}' if code else ''}",
+                         delivery_failures=state["delivery_failures"] + 1,
+                         consecutive_failures=state["consecutive_failures"] + 1)
+        state["queue_depth"] = len(buf)
         oldest[:] = [clock()] if buf else []  # retry pending events after another max_age_s, not every poll
 
     def emit(raw: dict[str, Any]) -> None:
@@ -322,6 +342,7 @@ def http_emitter(url: str, token: str, batch: int = 50, max_age_s: float = 2.0, 
     emit.flush = flush  # type: ignore[attr-defined]
     emit.tick = tick  # type: ignore[attr-defined]
     emit.dropped = 0  # type: ignore[attr-defined]
+    emit.state = state  # type: ignore[attr-defined]
     return emit
 
 
