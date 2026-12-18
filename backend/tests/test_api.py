@@ -129,6 +129,7 @@ def test_oversized_nested_metadata_is_rejected(client):
     ev = {"event_id": "big-1", "timestamp": "2026-01-01T00:00:00+00:00", "agent_id": "a", "workload_id": "w",
           "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
           "action": "read", "source": "sim-collector", "metadata": {"blob": [["x" * 500] * 40]}}
+    ev["signature"] = __import__("kausalyx.integrity", fromlist=["sign"]).sign(ev, b"k0123456789")
     r = client.post("/api/ingest", json={"events": [ev]}, headers={"x-kausalyx-ingest-token": "ingest-abc"})
     assert r.json()["counts"]["rejected"] == 1 and "metadata larger" in r.json()["reasons"][0]
 
@@ -146,6 +147,20 @@ def test_unsigned_sources_rejected_when_signatures_required(client):
         assert r.json()["counts"]["rejected"] == 1 and "unsigned source" in r.json()["reasons"][0]
     finally:
         cfg.require_signatures = True   # the secure-mode default this client runs with
+
+
+def test_forged_or_unsigned_event_from_a_keyed_source_is_rejected_in_secure_mode(client):
+    from datetime import datetime, timezone
+    from kausalyx import integrity
+    ev = {"event_id": "forge-1", "timestamp": datetime.now(timezone.utc).isoformat(), "agent_id": "a", "workload_id": "w",
+          "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
+          "action": "read", "source": "hostwatch", "metadata": {}}
+    bad = {**ev, integrity.SIGNATURE_FIELD: integrity.sign(ev, b"wrong-key")}
+    good = {**ev, "event_id": "forge-2"}
+    good[integrity.SIGNATURE_FIELD] = integrity.sign(good, b"hw-test-key-0123")
+    r = client.post("/api/ingest", json={"events": [ev, bad, good]}, headers={"x-kausalyx-ingest-token": "ingest-abc"}).json()
+    assert r["counts"] == {"accepted": 1, "duplicate": 0, "rejected": 2}
+    assert all("signature missing or invalid" in x for x in r["reasons"])
 
 
 def test_collector_health_reports_capabilities_and_gaps(client):
@@ -173,6 +188,7 @@ def test_deeply_nested_metadata_is_rejected(client):
     ev = {"event_id": "deep-1", "timestamp": "2026-01-01T00:00:00+00:00", "agent_id": "a", "workload_id": "w",
           "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
           "action": "read", "source": "sim-collector", "metadata": deep}
+    ev["signature"] = __import__("kausalyx.integrity", fromlist=["sign"]).sign(ev, b"k0123456789")
     r = client.post("/api/ingest", json={"events": [ev]}, headers={"x-kausalyx-ingest-token": "ingest-abc"})
     assert r.json()["counts"]["rejected"] == 1 and "nested deeper" in r.json()["reasons"][0]
 

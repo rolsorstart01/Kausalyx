@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import simulator
+from . import integrity, simulator
 from .alerting import LEVELS, Notifier
 from .analyst import run_analyst
 from .correlation import EngineConfig, ScoredEvent
@@ -112,6 +112,10 @@ class Service:
             if (self.settings.require_signatures and not simulated and isinstance(raw, dict)
                     and str(raw.get("source", "")) not in self.settings.collector_keys):
                 res = IngestResult("rejected", "unsigned source not accepted (KX_REQUIRE_SIGNATURES=1)")
+            elif (self.settings.require_signatures and not simulated and isinstance(raw, dict)
+                    and not integrity.verify(raw, self.settings.collector_keys[str(raw.get("source", ""))])):
+                # kept in raw_ingest below as evidence, but never correlated
+                res = IngestResult("rejected", "signature missing or invalid for a keyed source")
             else:
                 res = self.pipeline.ingest_raw(raw, fmt, simulated)
             counts[res.status] = counts.get(res.status, 0) + 1
