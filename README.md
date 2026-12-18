@@ -104,18 +104,17 @@ python -m kxbench.analyst_eval heldout --model llama3.2:latest   # live analyst 
 
 ## Results
 
-**Independent benchmark: the headline numbers.** 300 held-out runs. The generator is separately written and never imports the detector, and 9 of its families were never used during development. Fleets are new each run, and delivery is lossy and out of order.
+**Latest: fresh final split (2026-12-18).** 400 runs on new seeds, including four families never seen during development, with lossy, out-of-order, very late and collector-outage delivery. Run once per detector after freezing. Full write-up: [docs/results/post-validation-report.md](docs/results/post-validation-report.md).
 
-| | Recall | False-positive rate | Precision |
-|---|---|---|---|
-| Kausalyx | 0.775 (79/102) | 0.116 (23/198) | 0.775 |
-| Single-event baseline | 0.186 | 0.717 | 0.118 |
+| | Recall | False-positive rate | Precision | F1 | Median latency |
+|---|---|---|---|---|---|
+| Kausalyx (improved) | 0.814 (118/145) | 0.090 (23/255) | 0.837 | 0.825 | 271 s |
+| Original detector (frozen) | 0.593 (86/145) | 0.231 (59/255) | 0.593 | 0.593 | 222 s |
+| Single-event baseline | 0.166 | 0.725 | 0.115 | 0.136 | — |
 
-- **Weak spots:**
-  - slow chains (slow_relay recall 0.30);
-  - benign config rollouts (73% raise an incident);
-  - late detection (median 207 s after the first attack event).
-- **Full report:** [docs/results/benchmark-report.md](docs/results/benchmark-report.md). The held-out split was run once on a frozen detector.
+Weak spots: DNS-based coordination (recall 0.47), bulk benign activity such as audit sweeps (about half flagged), slower detection than the original (p95 38 min), and lossy telemetry (recall about 0.7). Everything is synthetic and written by one author.
+
+**Original held-out result, kept for the record** (300 runs, original detector): recall 0.775 (79/102), FPR 0.116 (23/198), median latency 207 s. See [docs/results/benchmark-report.md](docs/results/benchmark-report.md).
 
 The older in-repo evaluation ([docs/results/evaluation.md](docs/results/evaluation.md)) uses scenarios written alongside the detector. Its near-perfect scores show the logic works as designed, not that it generalises.
 
@@ -125,7 +124,8 @@ The older in-repo evaluation ([docs/results/evaluation.md](docs/results/evaluati
 - [Correlation algorithm](docs/correlation.md)
 - [Model training and evaluation](docs/model.md)
 - [Threat model](docs/threat-model.md)
-- [Independent benchmark report](docs/results/benchmark-report.md) and [analyst evaluation](docs/results/analyst-evaluation.md)
+- [Post-validation report](docs/results/post-validation-report.md) (all deliverables of the second round)
+- [Independent benchmark report](docs/results/benchmark-report.md) and analyst evaluations [v1](docs/results/analyst-evaluation.md), [v2](docs/results/analyst-evaluation-v2.md)
 - [Known limitations](docs/limitations.md)
 - [Test results](docs/test-results.md)
 - [Devpost description](docs/devpost.md) and [demo script](docs/demo-script.md)
