@@ -43,7 +43,9 @@ class IngestBody(BaseModel):
 
 
 class StatusBody(BaseModel):
-    status: Literal["open", "investigating", "contained", "closed"]
+    # "confirmed" is set through POST /api/incidents/{id}/confirm (admin, verification note)
+    status: Literal["new", "investigating", "benign", "resolved", "reopened"]
+    note: str = Field(default="", max_length=1000)
 
 
 class AssignBody(BaseModel):
@@ -274,7 +276,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/incidents/{iid}/status")
     def set_status(iid: str, body: StatusBody, u: dict[str, Any] = Depends(r_analyst)) -> dict[str, Any]:
         _found(svc()._inc, iid)
-        return _act(svc().workflow.set_status, iid, u["username"], body.status)
+        return _act(svc().workflow.set_status, iid, u["username"], body.status, body.note)
+
+    @app.get("/api/incidents/{iid}/history")
+    def status_history(iid: str, u: dict[str, Any] = Depends(r_viewer)) -> list[dict[str, Any]]:
+        _found(svc()._inc, iid)
+        return svc().workflow.history(iid)
 
     @app.post("/api/incidents/{iid}/assign")
     def assign(iid: str, body: AssignBody, u: dict[str, Any] = Depends(r_analyst)) -> dict[str, Any]:

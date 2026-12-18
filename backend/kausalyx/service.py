@@ -25,7 +25,7 @@ from .graph import build_graph
 from .pipeline import IncidentState, IngestResult, Pipeline
 from .policy import SandboxPolicy
 from .reconstruct import reconstruct
-from .response import Workflow, make_adapter
+from .response import CLOSED_STATUSES, Workflow, make_adapter
 from .schema import Event, Severity
 from .training import load_or_train
 
@@ -303,7 +303,7 @@ class Service:
             "events": total.get("n") or 0, "simulated_events": total.get("sim") or 0,
             "time_range": [_iso(total["t0"]) if total.get("t0") else None, _iso(total["t1"]) if total.get("t1") else None],
             "agents": len(self.agents()), "incidents": incs[:20],
-            "open_incidents": sum(1 for i in incs if i["status"] != "closed"),
+            "open_incidents": sum(1 for i in incs if i["status"] not in CLOSED_STATUSES),
             "conventional_alerts": conventional.get("n") or 0, "ladder": by_class,
             "ingest": self.pipeline.stats, "notifications": self.db.all(
                 "SELECT id, incident_id, channel, destination, audience, created_at, status, provider_response "

@@ -27,10 +27,17 @@ def monkeypatch_module():
     mp.undo()
 
 
+_TOKENS: dict = {}
+
+
 def auth(c, user):
-    r = c.post("/api/auth/login", json={"username": user, "password": f"{user}-pass-123"})
-    assert r.status_code == 200
-    return {"authorization": f"Bearer {r.json()['token']}"}
+    # one login per user and client: the login rate limit is part of what the API enforces
+    key = (id(c), user)
+    if key not in _TOKENS:
+        r = c.post("/api/auth/login", json={"username": user, "password": f"{user}-pass-123"})
+        assert r.status_code == 200
+        _TOKENS[key] = {"authorization": f"Bearer {r.json()['token']}"}
+    return _TOKENS[key]
 
 
 @pytest.fixture(scope="module")
@@ -233,3 +240,12 @@ def test_login_is_throttled_per_account_across_addresses(client):
                     headers={"x-forwarded-for": "ignored"})
     r = client.post("/api/auth/login", json={"username": "viewer2", "password": "wrong"})
     assert r.status_code == 429
+
+
+def test_status_lifecycle_and_history_over_the_api(client, incident):
+    n = auth(client, "analyst")
+    assert client.post(f"/api/incidents/{incident}/status", json={"status": "contained"}, headers=n).status_code == 422
+    r = client.post(f"/api/incidents/{incident}/status", json={"status": "benign", "note": "x"}, headers=n)
+    assert r.status_code == 409 and "reason" in r.json()["detail"]
+    h = client.get(f"/api/incidents/{incident}/history", headers=auth(client, "viewer"))
+    assert h.status_code == 200 and isinstance(h.json(), list)
