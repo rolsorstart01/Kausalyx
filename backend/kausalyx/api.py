@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import sqlite3
 import logging
 import time
 from collections import defaultdict, deque
@@ -389,8 +390,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def add_user(body: UserBody, u: dict[str, Any] = Depends(r_admin)) -> dict[str, Any]:
         try:
             auth.create_user(svc().db, body.username, body.role, body.password, body.email)
-        except Exception as exc:  # noqa: BLE001 - duplicate username etc.
+        except ValueError as exc:  # our own validation messages
             raise HTTPException(400, str(exc)) from None
+        except sqlite3.IntegrityError:  # never echo database errors to the client
+            raise HTTPException(409, "user already exists") from None
         svc().db.audit(u["username"], "user_created", body.username, {"role": body.role})
         return {"ok": True}
 
