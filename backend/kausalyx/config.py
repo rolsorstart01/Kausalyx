@@ -18,8 +18,20 @@ def _keys(spec: str) -> dict[str, bytes]:
     return out
 
 
+MODES = ("secure", "dev")
+
+
+def _flag(name: str, default: bool) -> bool:
+    v = os.getenv(name)
+    return default if v is None or v == "" else v == "1"
+
+
 @dataclass
 class Settings:
+    # secure (default): persistent JWT secret required, unsigned live events rejected, no timestamp replay.
+    # dev: explicitly less secure, for local demos and development; every relaxation is listed in
+    # security_warnings, shown in the UI and written to the audit log at startup.
+    mode: str = field(default_factory=lambda: os.getenv("KX_MODE", "secure").strip().lower())
     db_path: Path = field(default_factory=lambda: Path(os.getenv("KX_DB_PATH", "data/kausalyx.db")))
     jwt_secret: str = field(default_factory=lambda: os.getenv("KX_JWT_SECRET", ""))
     token_ttl_s: int = field(default_factory=lambda: int(os.getenv("KX_TOKEN_TTL_S", "28800")))
@@ -41,12 +53,35 @@ class Settings:
     isolation_adapter: str = field(default_factory=lambda: os.getenv("KX_ISOLATION_ADAPTER", "none"))
     allow_replay: bool = field(default_factory=lambda: os.getenv("KX_ALLOW_FUTURE_TIMESTAMPS", "0") == "1")
     # Reject live events whose source has no registered HMAC key (instead of keeping them as UNSIGNED).
-    require_signatures: bool = field(default_factory=lambda: os.getenv("KX_REQUIRE_SIGNATURES", "0") == "1")
+    # Unset: on in secure mode, off in dev mode.
+    require_signatures: bool | None = field(default_factory=lambda: (
+        None if not os.getenv("KX_REQUIRE_SIGNATURES") else os.getenv("KX_REQUIRE_SIGNATURES") == "1"))
+    security_warnings: list[str] = field(default_factory=list)
     ingest_rate_per_min: int = field(default_factory=lambda: int(os.getenv("KX_INGEST_RATE_PER_MIN", "600")))
 
     def __post_init__(self) -> None:
+        if self.mode not in MODES:
+            raise ValueError(f"KX_MODE must be one of {MODES}, not {self.mode!r}")
+        secure = self.mode == "secure"
+        if self.require_signatures is None:
+            self.require_signatures = secure
+        w = self.security_warnings
         if not self.jwt_secret:
-            # Ephemeral secret: tokens stop working after restart. Set KX_JWT_SECRET for persistence.
+            if secure:
+                raise ValueError("KX_JWT_SECRET is required in secure mode (32+ characters). "
+                                 "For a local demo set KX_MODE=dev, which is less secure.")
+            # Ephemeral secret: tokens stop working after restart.
             self.jwt_secret = secrets.token_hex(32)
+            w.append("ephemeral JWT secret: sessions end on restart")
         if len(self.jwt_secret) < 32:
             raise ValueError("KX_JWT_SECRET must be at least 32 characters")
+        if self.allow_replay:
+            if secure:
+                raise ValueError("KX_ALLOW_FUTURE_TIMESTAMPS is a replay/testing switch and is refused in secure mode")
+            w.append("future and replayed timestamps accepted")
+        if not self.require_signatures:
+            w.append("unsigned live events are accepted (stored and shown as UNSIGNED)")
+        elif not self.collector_keys:
+            w.append("signatures required but no collector keys configured: all live ingest will be rejected")
+        if not secure:
+            w.insert(0, "DEVELOPMENT MODE: less secure configuration, not for production")

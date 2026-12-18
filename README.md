@@ -48,6 +48,8 @@ Open http://127.0.0.1:8000. On first start, passwords for `admin`, `analyst` and
 
 Every setting is in [.env.example](.env.example). Secrets only come from environment variables; none are hardcoded.
 
+**Security modes.** The default `KX_MODE=secure` refuses to start without `KX_JWT_SECRET`, rejects live events from sources with no key in `KX_COLLECTOR_KEYS`, and refuses replayed timestamps. The built-in demo is unaffected, because simulated scenarios run inside the server. For a quick local try-out, `KX_MODE=dev` is a **less secure development configuration**: it allows a throwaway JWT secret and keeps unsigned live events (stored and shown as UNSIGNED). Every relaxation is logged at startup, recorded in the audit log and listed under Configuration.
+
 ### Frontend dev server
 
 ```powershell
@@ -84,7 +86,7 @@ $env:KX_HOSTWATCH_KEY = "<random key>"; $env:KX_INGEST_TOKEN = "<same as server>
 python -m kausalyx.hostwatch --url http://127.0.0.1:8000 --agent "planner=planner_agent.py" --agent "coder=coder_agent" --watch C:\agents\work --config C:\agents\sandbox.json
 ```
 
-Each `--agent name=substring` rule matches a process by name or command line, and child processes inherit the agent. The collector runs outside the agents, signs and sequences every event, and sends a heartbeat that says what it cannot observe. Collector status (reporting, stale or silent, and lost events) is on the Agent Fleet page.
+Each `--agent name=substring` rule matches a process by name or command line, and child processes inherit the agent. The collector runs outside the agents, signs and sequences every event, and sends a heartbeat that says what it cannot observe. Collector status (reporting, stale or silent, events reported missing, and how many of those later arrived late) is on the Agent Fleet page. In secure mode the collector must sign: without `KX_HOSTWATCH_KEY` and a matching `hostwatch=` entry in `KX_COLLECTOR_KEYS`, its events are rejected.
 
 ## Tests, evaluation, lab
 

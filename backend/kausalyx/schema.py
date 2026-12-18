@@ -18,6 +18,17 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:\-/]{0,127}$"
 MAX_TEXT = 1024
 MAX_METADATA_BYTES = 8192
+MAX_METADATA_DEPTH = 4  # nested dict/list levels below the metadata object itself
+
+
+def _depth(v: Any, level: int = 0) -> int:
+    if level > 64:  # stop early on pathological input; the caller only needs "too deep"
+        return level
+    if isinstance(v, dict):
+        return max((_depth(x, level + 1) for x in v.values()), default=level + 1)
+    if isinstance(v, list):
+        return max((_depth(x, level + 1) for x in v), default=level + 1)
+    return level
 
 
 class Category(str, Enum):
@@ -93,6 +104,8 @@ class Event(BaseModel):
             if isinstance(val, str) and len(val) > MAX_TEXT:
                 raise ValueError(f"metadata value for {k} too long")
         # Nested lists/dicts are allowed but bounded, so one event cannot carry megabytes of attacker data.
+        if _depth(v) > MAX_METADATA_DEPTH + 1:
+            raise ValueError(f"metadata nested deeper than {MAX_METADATA_DEPTH} levels")
         if len(json.dumps(v, default=str)) > MAX_METADATA_BYTES:
             raise ValueError(f"metadata larger than {MAX_METADATA_BYTES} bytes")
         return v
