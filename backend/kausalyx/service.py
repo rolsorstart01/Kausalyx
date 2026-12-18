@@ -172,6 +172,8 @@ class Service:
             try:
                 out = self._ingest_locked(raws, fmt, simulated, outbox)
                 self.db.execute("COMMIT")
+                if out["counts"]["accepted"]:
+                    self._note_stored(simulated)
             except Exception:
                 self.db.execute("ROLLBACK")
                 log.exception("ingest failed; rolled back and rebuilding the engine from stored events")
@@ -456,12 +458,24 @@ class Service:
             "isolation_adapter": self.workflow.adapter.name,
         }
 
+    # ---------------------------------------------------------------- demo / live separation (v1)
+    def store_holds(self, simulated: bool) -> bool:
+        """Does the event store hold any simulated (demo) or any live event? Cached; reset clears it."""
+        cache = self.__dict__.setdefault("_holds", {})
+        if simulated not in cache:
+            cache[simulated] = self.db.one("SELECT 1 x FROM events WHERE simulated=? LIMIT 1", (int(simulated),)) is not None
+        return cache[simulated]
+
+    def _note_stored(self, simulated: bool) -> None:
+        self.__dict__.setdefault("_holds", {})[simulated] = True
+
     # ---------------------------------------------------------------- demo
     def reset(self, actor: str) -> None:
         for t in ("events", "raw_ingest", "incidents", "notifications", "isolation_requests"):
             self.db.execute(f"DELETE FROM {t}")
         self.db.set_config("isolated_workloads", [])
         self.db.audit(actor, "reset_event_store")
+        self.__dict__.pop("_holds", None)
         self.rebuild()
         self.hub.publish({"type": "reset"})
 

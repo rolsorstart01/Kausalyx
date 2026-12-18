@@ -87,18 +87,20 @@ def test_websocket_hello_bad_token_and_expiry(env):
 def test_failed_storage_rolls_back_and_engine_matches_database(env, monkeypatch):
     with TestClient(create_app(Settings())) as c:
         _, h = login(c)
-        run_demo(c, h)
+        from datetime import datetime, timezone
+        ev = {"event_id": "x-0", "timestamp": datetime.now(timezone.utc).isoformat(), "agent_id": "a", "workload_id": "w",
+              "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
+              "action": "read", "source": "test"}
+        assert c.post("/api/ingest", json={"events": [ev]}, headers={"x-kausalyx-ingest-token": "ingest-abc"}).status_code == 200
         before = c.get("/api/overview", headers=h).json()["events"]
+        assert before >= 1
         from kausalyx import service as svcmod
         real = svcmod.Service._after_ingest
 
         def boom(self, res, outbox):
             raise sqlite3.OperationalError("database or disk is full")
         monkeypatch.setattr(svcmod.Service, "_after_ingest", boom)
-        from datetime import datetime, timezone
-        ev = {"event_id": "x-1", "timestamp": datetime.now(timezone.utc).isoformat(), "agent_id": "a", "workload_id": "w",
-              "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
-              "action": "read", "source": "test"}
+        ev = {**ev, "event_id": "x-1", "resource": "/y"}
         r = c.post("/api/ingest", json={"events": [ev]}, headers={"x-kausalyx-ingest-token": "ingest-abc"})
         assert r.status_code == 503 and "not stored" in r.json()["detail"]
         monkeypatch.setattr(svcmod.Service, "_after_ingest", real)
@@ -168,3 +170,32 @@ def test_openapi_export_and_docs_off_in_secure_mode(env, monkeypatch, capsys):
     monkeypatch.setenv("KX_MODE", "secure")
     with TestClient(create_app(Settings())) as c:
         assert c.get("/api/docs").status_code == 404 and c.get("/api/openapi.json").status_code == 404
+
+
+
+def test_demo_and_live_data_never_share_a_store(env):
+    """v1: a store with demo data refuses live ingest until an operator empties it; a store with live telemetry
+    refuses demos and demo resets, so a simulated chain is never read as real and a demo reset never deletes
+    real telemetry. The state survives a restart."""
+    from datetime import datetime, timezone
+    from kausalyx import admin
+    ingest_h = {"x-kausalyx-ingest-token": "ingest-abc"}
+    ev = {"event_id": "live-1", "timestamp": datetime.now(timezone.utc).isoformat(), "agent_id": "a", "workload_id": "w",
+          "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
+          "action": "read", "source": "test"}
+    with TestClient(create_app(Settings())) as c:
+        _, h = login(c)
+        run_demo(c, h)
+        r = c.post("/api/ingest", json={"events": [ev]}, headers=ingest_h)
+        assert r.status_code == 409 and "simulated" in r.json()["detail"]
+    with TestClient(create_app(Settings())) as c:  # after a restart, read back from the database
+        assert c.post("/api/ingest", json={"events": [ev]}, headers=ingest_h).status_code == 409
+    assert admin.main(["clear-demo", "--yes"]) == 0
+    with TestClient(create_app(Settings())) as c:
+        _, h = login(c)
+        r = c.post("/api/ingest", json={"events": [ev]}, headers=ingest_h)
+        assert r.status_code == 200 and r.json()["counts"]["accepted"] == 1
+        for body in ({"scenario": "normal", "speed": 2000}, {"scenario": "normal", "speed": 2000, "reset": True}):
+            r = c.post("/api/demo/run", json=body, headers=h)
+            assert r.status_code == 409 and "live telemetry" in r.json()["detail"]
+    assert admin.main(["clear-demo", "--yes"]) == 1  # refused: live events present

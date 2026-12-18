@@ -283,6 +283,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not settings.ingest_token or not x_kausalyx_ingest_token or not hmac.compare_digest(
                 settings.ingest_token, x_kausalyx_ingest_token):
             raise HTTPException(401, "invalid ingest token")
+        if svc().store_holds(simulated=True):
+            # v1: demo and live data never share a store, so a simulated chain can never be read as a real one
+            raise HTTPException(409, "this event store holds simulated demo data; live telemetry is refused until "
+                                     "an operator empties it (python -m kausalyx.admin clear-demo) or the collector "
+                                     "is pointed at a separate instance")
         return svc().ingest(body.events, body.format, simulated=False)
 
     # -------------------------------------------------------------- read views
@@ -548,6 +553,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, "unknown scenario")
         if s.demo_state.get("running"):
             raise HTTPException(409, "a demo is already running")
+        if s.store_holds(simulated=False):
+            raise HTTPException(409, "this event store holds live telemetry; demos (and demo resets) run only on a "
+                                     "store without live events. Use a separate instance with its own KX_DB_PATH.")
         if body.reset:
             if u["role"] != "admin":
                 raise HTTPException(403, "only an admin can reset the event store")

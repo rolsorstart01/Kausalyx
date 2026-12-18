@@ -6,6 +6,8 @@
                                                    (stop the server first; the old file is kept)
   python -m kausalyx.admin retention --days N      delete non-incident telemetry older than N days
   python -m kausalyx.admin openapi --out PATH      export the OpenAPI document generated from the code
+  python -m kausalyx.admin clear-demo --yes        empty a store that holds only simulated demo data, so it can
+                                                   take live telemetry (refused if it holds any live event)
 
 The database is the one KX_DB_PATH names. backup, retention and restore write an audit entry.
 """
@@ -33,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
                                                                          help="confirm the server is stopped")
     t = sub.add_parser("retention"); t.add_argument("--days", type=float, required=True)
     o = sub.add_parser("openapi"); o.add_argument("--out", required=True)
+    c = sub.add_parser("clear-demo"); c.add_argument("--yes", action="store_true", help="confirm the server is stopped")
     a = ap.parse_args(argv)
 
     from . import db as dbm
@@ -53,6 +56,17 @@ def main(argv: list[str] | None = None) -> int:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(json.dumps(spec, indent=2, sort_keys=True) + "\n")
         out = {"written": a.out, "paths": len(spec.get("paths", {}))}
+    elif a.cmd == "clear-demo":
+        if not a.yes:
+            ap.error("clear-demo deletes the demo events and incidents: stop the server, then pass --yes")
+        from .service import Service
+        svc = Service(_settings())
+        if svc.store_holds(simulated=False):
+            out = {"ok": False, "error": "the store holds live telemetry; clear-demo only empties demo-only stores"}
+        else:
+            n = (svc.db.one("SELECT COUNT(*) n FROM events") or {}).get("n", 0)
+            svc.reset("admin-cli")
+            out = {"ok": True, "deleted_events": n}
     else:
         from .service import Service
         svc = Service(_settings())
