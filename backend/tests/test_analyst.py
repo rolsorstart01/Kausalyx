@@ -126,3 +126,25 @@ def test_older_answers_without_new_fields_still_validate(recon):
     d.pop("observed_facts"), d.pop("hypotheses")
     res = run_analyst(recon, "m", "http://x", client=model_replying(json.dumps(d)))
     assert res["status"] == "model"
+
+
+def test_model_timeout_falls_back(recon):
+    res = run_analyst(recon, "m", "http://x", client=model_replying(raise_exc=httpx.ReadTimeout("slow")))
+    assert res["status"] == "deterministic" and "ReadTimeout" in res["rejected_reason"] and res["experimental"]
+
+
+def test_invented_relationship_is_rejected(recon):
+    ans = good_answer(recon, connections=[{"relationship_id": "data_handoff:evt-x->evt-y", "explanation": "x"}])
+    res = run_analyst(recon, "m", "http://x", client=model_replying(ans))
+    assert res["status"] == "deterministic" and "unknown relationship id" in res["rejected_reason"]
+
+
+def test_invented_process_name_is_rejected(recon):
+    res = run_analyst(recon, "m", "http://x",
+                      client=model_replying(good_answer(recon, summary="The agent launched mimikatz.exe first.")))
+    assert res["status"] == "deterministic" and "mimikatz.exe" in res["rejected_reason"]
+
+
+def test_no_model_configured_is_not_experimental(recon):
+    res = run_analyst(recon, None, "http://x")
+    assert res["status"] == "deterministic" and res["experimental"] is False and res["untrusted"] is True
