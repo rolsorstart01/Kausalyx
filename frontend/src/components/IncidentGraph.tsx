@@ -5,7 +5,7 @@ import { EvidenceIds, SevChip } from './ui'
 
 /** Swimlane layout: one lane per agent, events placed by time; shared resources sit in a bottom lane.
  *  Structural edges (agent ran in sandbox, sandbox hosted on host, ...) are drawn as lane labels instead of lines. */
-const STRUCTURAL = new Set(['performed', 'ran_in', 'hosted_on', 'member_of'])
+const STRUCTURAL = new Set(['performed', 'ran_in', 'hosted_on', 'member_of', 'next_by_agent'])
 const LEFT = 200, LANE_H = 86, RES_H = 120, TOP = 34, MIN_GAP = 40, R = 9
 
 type Basis = 'all' | 'observed' | 'inferred'

@@ -32,6 +32,7 @@ def build_graph(engine: CorrelationEngine, event_ids: set[str]) -> dict[str, Any
         if eid in edges:
             edges[eid]["evidence_events"] = sorted(set(edges[eid]["evidence_events"]) | set(evidence_events))
             return
+        attrs.setdefault("evidence_class", "observed" if basis == "observed" else "inferred")
         edges[eid] = {"id": eid, "source": src, "target": dst, "relation": rel, "basis": basis,
                       "confidence": round(confidence, 3), "evidence_events": evidence_events, **attrs}
 
@@ -49,13 +50,14 @@ def build_graph(engine: CorrelationEngine, event_ids: set[str]) -> dict[str, Any
         _node(nodes, f"event:{eid}", "event", e.event_type, event_id=eid, agent_id=e.agent_id, ts=e.timestamp.isoformat(),
               category=e.category.value, resource=e.resource, stage=se.stage, anomaly=round(se.anomaly, 3),
               severity=se.severity.label, notable=se.notable, integrity=e.integrity.value,
-              findings=[f.kind for f in se.findings], simulated=e.simulated)
+              findings=[f.kind for f in se.findings], simulated=e.simulated, late_by_s=round(se.late_by_s, 1))
         edge(a, s, "ran_in", "observed", 1.0, [eid])
         edge(s, h, "hosted_on", "observed", 1.0, [eid])
         edge(a, w, "member_of", "observed", 1.0, [eid])
         edge(a, f"event:{eid}", "performed", "observed", 1.0, [eid])
         if e.agent_id in prev_by_agent:
-            edge(f"event:{prev_by_agent[e.agent_id]}", f"event:{eid}", "followed", "observed", 1.0,
+            # structural: the agent's previous event in this incident (distinct from the correlation rule "followed")
+            edge(f"event:{prev_by_agent[e.agent_id]}", f"event:{eid}", "next_by_agent", "observed", 1.0,
                  [prev_by_agent[e.agent_id], eid])
         prev_by_agent[e.agent_id] = eid
 
@@ -101,8 +103,12 @@ def build_graph(engine: CorrelationEngine, event_ids: set[str]) -> dict[str, Any
             seen.add(r.id)
             rel_ids.append(r.id)
             ev = dict(r.evidence)
+            d = r.to_dict()
             edge(f"event:{r.a}", f"event:{r.b}", r.rule, r.basis, r.strength, [r.a, r.b],
                  correlation=True, relationship_id=r.id, detail=ev.get("detail", ""), evidence=ev,
-                 confidence_band=r.confidence, interpretation=r.to_dict()["interpretation"])
+                 confidence_band=r.confidence, interpretation=d["interpretation"],
+                 evidence_class=d["evidence_class"], order_uncertain=d["order_uncertain"], explanation=d["explanation"],
+                 source_ts=engine.events[r.a].event.timestamp.isoformat(),
+                 target_ts=engine.events[r.b].event.timestamp.isoformat(), dt_seconds=d["dt_seconds"])
 
     return {"nodes": list(nodes.values()), "edges": list(edges.values()), "relationship_ids": rel_ids}

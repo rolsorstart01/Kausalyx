@@ -85,6 +85,10 @@ class ScoredEvent:
     notable: bool
     seq_tokens: tuple[str, ...] = ()
     ts: float = 0.0  # event.ts, cached: Event.ts converts the datetime on every access
+    # v1: how far behind the newest event time already seen this event arrived (0 when in order), and its
+    # position in arrival order. Both are reproduced on restart because events are replayed in arrival order.
+    late_by_s: float = 0.0
+    arrival: int = 0
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -95,6 +99,8 @@ class ScoredEvent:
             "novel_for_role": self.novel,
             "notable": self.notable,
             "findings": [f.__dict__ | {"severity": f.severity.label} for f in self.findings],
+            "late_by_s": round(self.late_by_s, 3),
+            "arrival": self.arrival,
         }
 
 
@@ -104,9 +110,34 @@ CONFIDENCE_MEANING = {
     "moderate": "Moderate (0.4-0.7): a direct shared object, but common for these roles or separated by a long gap. ",
     "weak": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. ",
 }
+# v1 evidence classes shown to analysts (docs/v1/INCIDENT_RECONSTRUCTION.md):
+#   observed   - both events carry the same rare value (file written then read, credential, process lineage,
+#                an endpoint passed on); the link itself is a fact in the telemetry
+#   correlated - both events carry a shared but common value, or one agent's consecutive steps: the shared value is
+#                observed, its significance is not
+#   inferred   - statistical similarity, no shared value
+EVIDENCE_CLASS_MEANING = {
+    "observed": "Observed link: both events carry the same rare value.",
+    "correlated": "Correlated: a shared value is observed, but it is common enough that the link may be coincidence.",
+    "inferred": "Inferred: statistical similarity only; a lead to check, not a fact.",
+}
 BASIS_MEANING = {
     "observed": "Observed: both cited events contain the shared value.",
     "inferred": "Inferred: a statistical similarity, not a shared value; treat as a lead to check.",
+}
+
+
+RULE_MEANING = {
+    "data_handoff": "one agent wrote an object that a different agent later read",
+    "permission_enables": "one agent changed permissions on an object a different agent then used",
+    "credential_reuse": "two agents used the same credential",
+    "dns_resolution": "a name was resolved and its address then contacted",
+    "process_lineage": "a process spawned a process observed in a different sandbox",
+    "shared_resource": "two agents used the same rarely-shared resource",
+    "shared_endpoint": "two agents contacted the same endpoint",
+    "followed": "the same agent's next notable step",
+    "sequence_similarity": "two agents repeated a similar sequence of actions",
+    "colocated_novel_activity": "two agents worked in the same unusual location",
 }
 
 
@@ -127,11 +158,20 @@ class Relationship:
     def confidence(self) -> str:
         return "strong" if self.strength >= 0.7 else "moderate" if self.strength >= 0.4 else "weak"
 
+    @property
+    def evidence_class(self) -> str:
+        if self.basis != "observed":
+            return "inferred"
+        return "observed" if is_identity(self) else "correlated"
+
     def to_dict(self) -> dict[str, Any]:
+        ev = dict(self.evidence)
         return {"id": self.id, "a": self.a, "b": self.b, "rule": self.rule,
-                "strength": round(self.strength, 4), "basis": self.basis, "evidence": dict(self.evidence),
+                "strength": round(self.strength, 4), "basis": self.basis, "evidence": ev,
                 "evidence_refs": [self.a, self.b], "confidence": self.confidence,
-                "interpretation": CONFIDENCE_MEANING[self.confidence] + BASIS_MEANING[self.basis]}
+                "evidence_class": self.evidence_class, "order_uncertain": bool(ev.get("order_uncertain")),
+                "dt_seconds": ev.get("dt_seconds"), "explanation": ev.get("detail") or RULE_MEANING.get(self.rule, self.rule),
+                "interpretation": CONFIDENCE_MEANING[self.confidence] + EVIDENCE_CLASS_MEANING[self.evidence_class]}
 
 
 @dataclass
@@ -283,6 +323,8 @@ class CorrelationEngine:
         tm = self.timings
         t0 = time.perf_counter() if tm is not None else 0.0
         se = self._score(e)
+        se.late_by_s = max(0.0, self.latest_ts - e.ts) if self.events else 0.0
+        se.arrival = len(self.events) + 1
         self.events[e.event_id] = se
         self.latest_ts = max(self.latest_ts, e.ts)
         self._prune()

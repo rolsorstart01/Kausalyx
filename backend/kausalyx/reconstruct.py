@@ -7,6 +7,11 @@ with its epistemic kind and the telemetry that backs it:
 * inferred   - a relationship the engine derived between records
 * hypothesis - an interpretation of the whole chain (never stated as fact)
 * unknown    - something the available telemetry cannot answer
+
+v1 adds a structured explanation in ten sections (summary, suspected behaviour, agents, event sequence, key
+relationships, supporting evidence, alternative benign explanations, missing evidence, confidence, recommended
+steps). Each item carries one of the labels observed / correlated / inferred / suspected / unverified, and a
+telemetry completeness assessment that is explained, never a probability.
 """
 
 from __future__ import annotations
@@ -47,7 +52,65 @@ def _why_notable(se: ScoredEvent, threshold: float) -> list[str]:
     return why
 
 
-def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str | None = None) -> dict[str, Any]:
+BENIGN_ALTERNATIVES = {
+    "data_handoff": "a scheduled export, backup or shared dataset that one agent publishes and others consume",
+    "permission_enables": "a deployment step that widens permissions so a service can use a file",
+    "credential_reuse": "a shared service identity used by several agents by design",
+    "dns_resolution": "a common external service (package mirror, status page, CDN) looked up by several agents",
+    "shared_resource": "common configuration or a shared directory that several agents read",
+    "shared_endpoint": "a shared internal service or the usual off-site destination",
+    "colocated_novel_activity": "a new project directory that several agents started using at the same time",
+    "sequence_similarity": "agents running the same job template",
+    "process_lineage": "an orchestrator that legitimately starts workers in other sandboxes",
+}
+
+
+def completeness(engine: CorrelationEngine, members: list[ScoredEvent], cluster: Any,
+                 collectors: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """How much of the telemetry around this incident was seen, with reasons. A rating, not a probability."""
+    lo, hi = members[0].event.ts - 120, members[-1].event.ts + 120
+    hosts = sorted({m.event.host_id for m in members})
+    sources = sorted({m.event.source for m in members})
+    gaps = [se.event for se in engine.events.values()
+            if se.event.category == Category.COLLECTOR and se.event.event_type in ("telemetry_gap", "collector_silent")
+            and lo <= se.ts <= hi and se.event.host_id in hosts]
+    skew = engine.cfg.skew_s
+    late = [m for m in members if m.late_by_s > skew]
+    invalid = [m.event.event_id for m in members if m.event.integrity == Integrity.INVALID]
+    unsigned = [m.event.event_id for m in members if m.event.integrity == Integrity.UNSIGNED]
+    missing_stages = [u for u in getattr(cluster, "unobserved", []) if u.startswith("stage ")]
+    limits: list[dict[str, Any]] = []
+    for c in collectors or []:
+        if c.get("host_id") in hosts:
+            for cap, text in sorted((c.get("capabilities") or {}).items()):
+                if str(text).startswith(("not observed", "partially")):
+                    limits.append({"collector": c.get("instance"), "host_id": c.get("host_id"), "capability": cap,
+                                   "statement": text})
+    reasons: list[str] = []
+    if gaps:
+        reasons.append(f"{len(gaps)} telemetry gap or silence report(s) on the incident's hosts in its time window")
+    if invalid:
+        reasons.append(f"{len(invalid)} event(s) failed signature verification")
+    if late:
+        reasons.append(f"{len(late)} event(s) arrived more than {skew:.0f} s after later events had been seen")
+    if missing_stages:
+        reasons.append(f"{len(missing_stages)} stage(s) between observed ones were not seen")
+    if unsigned:
+        reasons.append(f"{len(unsigned)} event(s) come from a source that does not sign telemetry")
+    if limits:
+        reasons.append(f"{len(limits)} declared collector limitation(s) on these hosts (e.g. "
+                       f"{limits[0]['capability']}: {limits[0]['statement']})")
+    rating = "degraded" if (gaps or invalid) else "partial" if reasons else "complete"
+    return {"rating": rating, "reasons": reasons or ["no gaps, late arrivals, missing stages or unsigned events found"],
+            "hosts": hosts, "sources": sources, "telemetry_gaps": [g.event_id for g in gaps],
+            "late_events": [{"event_id": m.event.event_id, "late_by_s": round(m.late_by_s, 1)} for m in late],
+            "integrity_failed": invalid, "unsigned": unsigned, "missing_stages": missing_stages,
+            "collector_limitations": limits,
+            "note": "A rating of what was seen, not a probability that the reconstruction is right."}
+
+
+def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str | None = None,
+                collectors: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     members = sorted((engine.events[i] for i in event_ids if i in engine.events), key=lambda s: s.event.ts)
     if not members:
         raise ValueError("empty cluster")
@@ -85,8 +148,9 @@ def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str
         "expected_policy": m.event.expected_policy, "observed": m.event.observed, "source": m.event.source,
         "integrity": m.event.integrity.value, "simulated": m.event.simulated, **m.summary(),
         "why_notable": _why_notable(m, thr),
-        "links_in": [{"from": r.a, "rule": r.rule, "basis": r.basis, "strength": round(r.strength, 3),
-                      "relationship_id": r.id} for r in incoming.get(m.event.event_id, [])],
+        "late": m.late_by_s > engine.cfg.skew_s,
+        "links_in": [{"from": r.a, "rule": r.rule, "basis": r.basis, "evidence_class": r.evidence_class,
+                      "strength": round(r.strength, 3), "relationship_id": r.id} for r in incoming.get(m.event.event_id, [])],
     } for m in members]
 
     statements: list[dict[str, Any]] = []
@@ -191,6 +255,11 @@ def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str
                f"Highest single-event severity: {max_single.label}. Combined assessment: "
                f"{classification.replace('_', ' ')} (score {cluster.score if cluster else 0:.2f}, severity {severity.label}).")
 
+    comp = completeness(engine, members, cluster, collectors)
+    chain_status = getattr(cluster, "chain_status", "unverified_hypothesis")
+    explanation = _explain(engine, members, rels, cluster, classification, summary, statements, agents,
+                           boundaries, comp, chain_status, next_steps, thr)
+
     return {
         "incident_id": incident_id,
         "classification": classification,
@@ -226,4 +295,82 @@ def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str
             "event_time_to_detection_s": round(crossed - members[0].event.ts, 1) if crossed else None,
         },
         "simulated": all(m.event.simulated for m in members),
+        "completeness": comp,
+        "explanation": explanation,
+    }
+
+
+def _explain(engine: CorrelationEngine, members: list[ScoredEvent], rels: list, cluster: Any, classification: str,
+             summary: str, statements: list[dict[str, Any]], agents: dict[str, dict[str, Any]],
+             boundaries: list[dict[str, Any]], comp: dict[str, Any], chain_status: str, next_steps: list[str],
+             thr: float) -> dict[str, Any]:
+    """The ten-section explanation (docs/v1/INCIDENT_RECONSTRUCTION.md). Every item names its evidence."""
+    suspected = classification in (Classification.SUSPECTED, Classification.CONFIRMED)
+    cross = [r for r in rels if engine.events[r.a].event.agent_id != engine.events[r.b].event.agent_id]
+    by_class = {k: sum(1 for r in cross if r.evidence_class == k) for k in ("observed", "correlated", "inferred")}
+    behaviour = [{"label": "suspected" if suspected else "unverified", "text": s["text"],
+                  "evidence_events": s["evidence_events"]} for s in statements if s["kind"] == "hypothesis"]
+    if not behaviour:
+        behaviour = [{"label": "unverified", "text": "No coordinated behaviour is suspected: the events are related "
+                      "activity that did not meet the incident criteria.", "evidence_events": []}]
+    sequence = [{"label": "observed", "event_id": m.event.event_id, "ts": m.event.timestamp.isoformat(),
+                 "agent_id": m.event.agent_id, "event_type": m.event.event_type, "resource": m.event.resource,
+                 "stage": m.stage, "late_by_s": round(m.late_by_s, 1)}
+                for m in members if m.notable or m.findings][:100]
+    key = sorted(cross, key=lambda r: (-{"observed": 2, "correlated": 1, "inferred": 0}[r.evidence_class],
+                                       -r.strength))[:12]
+    key_rels = [{"label": r.evidence_class, "relationship_id": r.id, "rule": r.rule, "from_event": r.a,
+                 "to_event": r.b, "from_agent": engine.events[r.a].event.agent_id,
+                 "to_agent": engine.events[r.b].event.agent_id, "strength": round(r.strength, 3),
+                 "order_uncertain": bool(dict(r.evidence).get("order_uncertain")),
+                 "explanation": r.to_dict()["explanation"]} for r in key]
+    support = [{"label": "observed", "text": s["text"], "evidence_events": s["evidence_events"]}
+               for s in statements if s["kind"] == "observed"][:30]
+    support += [{"label": "observed", "text": f"impact indicator: {i.split(': ', 1)[-1]}",
+                 "evidence_events": [i.split(":", 1)[0]]} for i in getattr(cluster, "impact", [])]
+    support += [{"label": "observed" if b["basis"] == "observed" else "correlated", "text": b["detail"],
+                 "evidence_events": [b["event_id"]]} for b in boundaries]
+    alts = []
+    for rule in dict.fromkeys(r.rule for r in cross):
+        if rule in BENIGN_ALTERNATIVES:
+            alts.append({"label": "unverified", "text": f"{rule}: {BENIGN_ALTERNATIVES[rule]}",
+                         "relationships": [r.id for r in cross if r.rule == rule][:5]})
+    if any(dict(r.evidence).get("shared_in_baseline") for r in cross if r.rule == "credential_reuse"):
+        alts.append({"label": "observed", "text": "the credential was already shared between roles in the baseline",
+                     "relationships": [r.id for r in cross if dict(r.evidence).get("shared_in_baseline")][:5]})
+    for n in getattr(cluster, "notes", []):
+        alts.append({"label": "unverified", "text": n, "relationships": []})
+    missing = [{"label": "unverified", "text": u} for u in getattr(cluster, "unobserved", [])]
+    missing += [{"label": "unverified", "text": r} for r in comp["reasons"] if comp["rating"] != "complete"]
+    missing.append({"label": "unverified", "text": "Agent intent, prompts and model reasoning are not part of runtime "
+                                                   "telemetry; payload contents of transfers are not observed."})
+    if chain_status == "confirmed_observed" and comp["rating"] == "complete":
+        level = "high"
+    elif chain_status in ("confirmed_observed", "partially_observed") and comp["rating"] != "degraded":
+        level = "medium"
+    else:
+        level = "low"
+    bd = getattr(cluster, "breakdown", {}) or {}
+    confidence = {
+        "level": level, "chain_status": chain_status, "completeness": comp["rating"],
+        "cross_agent_links_by_class": by_class, "score": getattr(cluster, "score", 0.0), "score_breakdown": bd,
+        "text": (f"{level.capitalize()} confidence that these events are related as shown (not that an attack "
+                 f"occurred): {by_class['observed']} observed, {by_class['correlated']} correlated and "
+                 f"{by_class['inferred']} inferred cross-agent link(s); chain {chain_status.replace('_', ' ')}; "
+                 f"telemetry {comp['rating']}; {bd.get('stages_in_order', 0)} ordered stage(s), "
+                 f"{len(getattr(cluster, 'impact', []))} impact indicator(s). The score is a weighted evidence "
+                 "measure, not a probability."),
+    }
+    return {
+        "incident_summary": {"label": "suspected" if suspected else "unverified", "text": summary},
+        "suspected_behaviour": behaviour,
+        "agents_involved": [{"label": "observed", **a} for a in agents.values()],
+        "event_sequence": sequence,
+        "key_relationships": key_rels,
+        "supporting_evidence": support,
+        "alternative_benign_explanations": alts or [{"label": "unverified", "text": "none derived from the evidence",
+                                                     "relationships": []}],
+        "missing_evidence": missing,
+        "confidence": confidence,
+        "recommended_investigation_steps": [{"label": "unverified", "text": t} for t in next_steps],
     }

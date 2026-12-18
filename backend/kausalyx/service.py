@@ -237,7 +237,7 @@ class Service:
 
     def reconstruction(self, incident_id: str) -> dict[str, Any]:
         inc = self._inc(incident_id)
-        recon = reconstruct(self.pipeline.engine, inc.event_ids, incident_id)
+        recon = reconstruct(self.pipeline.engine, inc.event_ids, incident_id, self.collector_health())
         wf = self.workflow.ensure(incident_id)
         if wf.get("severity_override"):
             recon["severity_engine"], recon["severity"] = recon["severity"], wf["severity_override"]
