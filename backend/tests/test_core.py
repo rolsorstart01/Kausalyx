@@ -51,9 +51,10 @@ def test_rejects_future_timestamps_outside_replay():
 
 def test_dedup_by_id_and_content():
     n = Normaliser()
-    assert n.normalise(raw_event()).status == "accepted"
-    assert n.normalise(raw_event()).status == "duplicate"
-    assert n.normalise(raw_event(event_id="e-2")).status == "duplicate"  # same content, new id
+    ts = datetime.now(timezone.utc).isoformat()  # fixed: a fresh now() per call made content differ (flaky)
+    assert n.normalise(raw_event(timestamp=ts)).status == "accepted"
+    assert n.normalise(raw_event(timestamp=ts)).status == "duplicate"
+    assert n.normalise(raw_event(event_id="e-2", timestamp=ts)).status == "duplicate"  # same content, new id
 
 
 def test_wire_cannot_set_trusted_fields():

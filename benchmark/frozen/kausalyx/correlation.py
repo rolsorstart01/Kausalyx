@@ -1,0 +1,490 @@
+"""Cross-agent correlation engine - the core of Kausalyx.
+
+The engine never scores events in isolation. For each incoming event it looks,
+through indices, for *relationships* with earlier events in a sliding window
+(same object written then read, permission change then use, the same
+credential, DNS answer then connection, process lineage, rare shared resource,
+similar action sequences). Each relationship carries a strength, a basis
+(`observed` when an identical identifier links the two events in telemetry,
+`inferred` when the link is temporal/statistical) and the evidence fields.
+
+Related events are merged into clusters with union-find. A cluster is then
+scored from combined evidence, stage progression, agent breadth and anomaly
+mass, and classified on the Latent Incident Discovery ladder.
+
+Correlation is evidence of relationship, not proof of intent; the class names
+say "suspected" for that reason, and only a human can confirm an incident.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+from .anomaly import Baseline, StreamScorer, resource_family, resource_key, token
+from .policy import (STAGES, Finding, SandboxPolicy, deterministic_findings, is_external,
+                     single_event_severity, stage_of)
+from .schema import Category, Event, Severity
+
+WRITE_TYPES = {"file_write", "file_create", "file_rename"}
+READ_TYPES = {"file_read", "file_open", "file_copy", "file_stat"}
+
+
+@dataclass
+class EngineConfig:
+    window_s: float = 900.0          # how far back relationships are searched
+    tau_s: float = 600.0             # temporal decay constant
+    handoff_tau_s: float = 1800.0    # staged files can sit longer
+    notable_anomaly: float = 0.995   # anomaly percentile that makes an event notable
+    min_edge: float = 0.20           # weakest relationship kept
+    skew_s: float = 30.0             # clock skew tolerated when ordering two events
+    suspect_score: float = 0.60      # cluster score for a provisional incident
+    related_score: float = 0.35
+    min_progression: int = 3         # distinct ordered stages for "coordinated"
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "EngineConfig":
+        known = {k: float(v) if k != "min_progression" else int(v) for k, v in d.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+
+class Classification:
+    ISOLATED = "isolated_anomaly"
+    RELATED = "related_activity"
+    SUSPECTED = "suspected_coordinated_incident"
+    VIOLATION = "confirmed_policy_violation"
+    CONFIRMED = "confirmed_security_incident"  # set only by a human analyst
+
+    ORDER = [ISOLATED, RELATED, VIOLATION, SUSPECTED, CONFIRMED]
+
+
+@dataclass
+class ScoredEvent:
+    event: Event
+    anomaly: float
+    severity: Severity
+    findings: list[Finding]
+    stage: str | None
+    rarity: float
+    novel: bool
+    notable: bool
+    seq_tokens: tuple[str, ...] = ()
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "anomaly": round(self.anomaly, 4),
+            "severity": self.severity.label,
+            "stage": self.stage,
+            "rarity": round(self.rarity, 3),
+            "novel_for_role": self.novel,
+            "notable": self.notable,
+            "findings": [f.__dict__ | {"severity": f.severity.label} for f in self.findings],
+        }
+
+
+# Strength is a rule weight decayed by the time gap, not a calibrated probability.
+CONFIDENCE_MEANING = {
+    "strong": "Strong (>= 0.7): the same object, credential or process was observed on both sides within a short gap. ",
+    "moderate": "Moderate (0.4-0.7): a direct shared object, but common for these roles or separated by a long gap. ",
+    "weak": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. ",
+}
+BASIS_MEANING = {
+    "observed": "Observed: both cited events contain the shared value.",
+    "inferred": "Inferred: a statistical similarity, not a shared value; treat as a lead to check.",
+}
+
+
+@dataclass(frozen=True)
+class Relationship:
+    a: str  # earlier event id
+    b: str  # later event id
+    rule: str
+    strength: float
+    basis: str  # observed | inferred
+    evidence: tuple[tuple[str, Any], ...]
+
+    @property
+    def id(self) -> str:
+        return f"{self.rule}:{self.a}->{self.b}"
+
+    @property
+    def confidence(self) -> str:
+        return "strong" if self.strength >= 0.7 else "moderate" if self.strength >= 0.4 else "weak"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "a": self.a, "b": self.b, "rule": self.rule,
+                "strength": round(self.strength, 4), "basis": self.basis, "evidence": dict(self.evidence),
+                "evidence_refs": [self.a, self.b], "confidence": self.confidence,
+                "interpretation": CONFIDENCE_MEANING[self.confidence] + BASIS_MEANING[self.basis]}
+
+
+@dataclass
+class Cluster:
+    id: str
+    events: set[str] = field(default_factory=set)
+    edges: dict[str, Relationship] = field(default_factory=dict)
+    score: float = 0.0
+    breakdown: dict[str, float] = field(default_factory=dict)
+    classification: str = Classification.ISOLATED
+    stages: list[str] = field(default_factory=list)
+    agents: list[str] = field(default_factory=list)
+    first_ts: float = 0.0
+    crossed_at_event_ts: float | None = None  # event-time when it became a provisional incident
+
+
+class _UnionFind:
+    def __init__(self) -> None:
+        self.parent: dict[str, str] = {}
+
+    def add(self, x: str) -> None:
+        self.parent.setdefault(x, x)
+
+    def find(self, x: str) -> str:
+        root = x
+        while self.parent[root] != root:
+            root = self.parent[root]
+        while self.parent[x] != root:
+            self.parent[x], x = root, self.parent[x]
+        return root
+
+    def union(self, a: str, b: str) -> str:
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return ra
+        # Deterministic: the lexicographically smaller root wins (stable cluster ids).
+        keep, drop = (ra, rb) if ra < rb else (rb, ra)
+        self.parent[drop] = keep
+        return keep
+
+
+def _decay(dt: float, tau: float) -> float:
+    return math.exp(-max(dt, 0.0) / tau)
+
+
+def _bigrams(seq: tuple[str, ...]) -> set[tuple[str, str]]:
+    return set(zip(seq, seq[1:]))
+
+
+class CorrelationEngine:
+    """Streaming engine. Feed events in (roughly) event-time order with `ingest`."""
+
+    SEQ_LEN = 6
+
+    def __init__(self, baseline: Baseline, config: EngineConfig | None = None,
+                 policies: dict[str, SandboxPolicy] | None = None):
+        self.baseline = baseline
+        self.cfg = config or EngineConfig()
+        self.policies = policies or {}
+        self.scorer: StreamScorer = baseline.score_stream()
+        # The anomaly threshold is chosen on the validation split at training time (see training.py).
+        self.notable_thr = baseline.threshold if baseline.calibration else self.cfg.notable_anomaly
+        self.events: dict[str, ScoredEvent] = {}
+        self.window: deque[str] = deque()
+        self.uf = _UnionFind()
+        self.clusters: dict[str, Cluster] = {}
+        self.edges_by_event: dict[str, list[Relationship]] = defaultdict(list)
+        # indices: key -> list of event ids (pruned lazily by time)
+        self.idx_resource: dict[str, list[str]] = defaultdict(list)
+        self.idx_family: dict[str, list[str]] = defaultdict(list)
+        self.idx_credential: dict[str, list[str]] = defaultdict(list)
+        self.idx_ip_from_dns: dict[str, list[str]] = defaultdict(list)
+        self.idx_pid: dict[str, list[str]] = defaultdict(list)
+        self.idx_ppid: dict[str, list[str]] = defaultdict(list)
+        self.idx_agent: dict[str, list[str]] = defaultdict(list)
+        self.recent_tokens: dict[str, deque[str]] = defaultdict(lambda: deque(maxlen=self.SEQ_LEN))
+        self.latest_ts = 0.0
+
+    # ------------------------------------------------------------------ public
+    def ingest(self, e: Event) -> tuple[ScoredEvent, list[Relationship], Cluster | None]:
+        """Process one event. Returns its scores, new relationships and its cluster (if any)."""
+        se = self._score(e)
+        self.events[e.event_id] = se
+        self.latest_ts = max(self.latest_ts, e.ts)
+        self._prune()
+        rels = self._relate(se)
+        self._index(se)
+        self.window.append(e.event_id)
+
+        if not rels and not se.notable:
+            return se, [], None
+        self.uf.add(e.event_id)
+        for r in rels:
+            self.uf.add(r.a)
+            self.uf.add(r.b)
+            self.edges_by_event[r.a].append(r)
+            self.edges_by_event[r.b].append(r)
+        root = e.event_id
+        for r in rels:
+            root = self._merge(r.a, r.b)
+        root = self.uf.find(e.event_id)
+        cluster = self.clusters.setdefault(root, Cluster(id=root))
+        cluster.events.add(e.event_id)
+        for r in rels:
+            cluster.edges[r.id] = r
+        self._rescore(cluster, e.ts)
+        return se, rels, cluster
+
+    def ingest_many(self, events: Iterable[Event]) -> None:
+        for e in sorted(events, key=lambda x: x.ts):
+            self.ingest(e)
+
+    def cluster_of(self, event_id: str) -> Cluster | None:
+        if event_id not in self.uf.parent:
+            return None
+        return self.clusters.get(self.uf.find(event_id))
+
+    def incidents(self) -> list[Cluster]:
+        return [c for c in self.clusters.values()
+                if c.classification in (Classification.SUSPECTED, Classification.CONFIRMED)]
+
+    # --------------------------------------------------------------- internals
+    def _score(self, e: Event) -> ScoredEvent:
+        anomaly = self.scorer.score(e)
+        findings = deterministic_findings(e, self.policies)
+        novel = e.category != Category.COLLECTOR and self.baseline.is_novel_for_role(e)
+        rarity = self.baseline.rarity(e)
+        stage = stage_of(e)
+        notable = bool(findings) or anomaly >= self.notable_thr or (novel and stage is not None)
+        self.recent_tokens[e.agent_id].append(token(e))
+        return ScoredEvent(e, anomaly, single_event_severity(e), findings, stage, rarity, novel, notable,
+                           tuple(self.recent_tokens[e.agent_id]))
+
+    def _prune(self) -> None:
+        horizon = self.latest_ts - self.cfg.window_s
+        while self.window and self.events[self.window[0]].event.ts < horizon:
+            self.window.popleft()
+
+    def _candidates(self, index: dict[str, list[str]], key: str) -> list[ScoredEvent]:
+        if not key:
+            return []
+        horizon = self.latest_ts - self.cfg.window_s
+        ids = index.get(key)
+        if not ids:
+            return []
+        live = [i for i in ids if self.events[i].event.ts >= horizon]
+        index[key] = live
+        return [self.events[i] for i in live]
+
+    def _index(self, se: ScoredEvent) -> None:
+        e = se.event
+        if e.category == Category.COLLECTOR:
+            return
+        if e.resource:
+            self.idx_resource[resource_key(e)].append(e.event_id)
+            if se.notable and se.novel:
+                self.idx_family[resource_family(e)].append(e.event_id)
+        cred = e.metadata.get("credential_id")
+        if cred:
+            self.idx_credential[str(cred)].append(e.event_id)
+        if e.category == Category.DNS:
+            for ip in e.metadata.get("resolved", []) or []:
+                self.idx_ip_from_dns[str(ip)].append(e.event_id)
+        pid = e.metadata.get("pid")
+        if pid is not None:
+            self.idx_pid[f"{e.host_id}:{pid}"].append(e.event_id)
+        ppid = e.metadata.get("ppid")
+        if ppid is not None:
+            self.idx_ppid[f"{e.host_id}:{ppid}"].append(e.event_id)
+        self.idx_agent[e.agent_id].append(e.event_id)
+
+    def _rel(self, a: ScoredEvent, b: ScoredEvent, rule: str, base: float, basis: str, tau: float,
+             **evidence: Any) -> Relationship | None:
+        dt = b.event.ts - a.event.ts
+        strength = base * _decay(dt, tau)
+        if strength < self.cfg.min_edge:
+            return None
+        return Relationship(a.event.event_id, b.event.event_id, rule, strength, basis,
+                            tuple(sorted((evidence | {"dt_seconds": round(dt, 3)}).items())))
+
+    def _relate(self, b: ScoredEvent) -> list[Relationship]:
+        e = b.event
+        if e.category == Category.COLLECTOR:
+            return []
+        out: dict[str, Relationship] = {}
+
+        def keep(r: Relationship | None) -> None:
+            if r is not None and (r.id not in out or out[r.id].strength < r.strength):
+                out[r.id] = r
+
+        cfg = self.cfg
+        rkey = resource_key(e) if e.resource else ""
+        # 1. same object: handoff, permission-enables, or rare shared access
+        for a in self._candidates(self.idx_resource, rkey):
+            ae = a.event
+            if ae.agent_id == e.agent_id or not (a.notable or b.notable):
+                continue
+            # Orient by event time, not arrival: a delayed write must still link to the read it enabled.
+            w, r = (a, b) if ae.ts <= e.ts + cfg.skew_s else (b, a)
+            if w.event.event_type in WRITE_TYPES and r.event.event_type in READ_TYPES:
+                # A handoff between roles that normally exchange this family of files is routine.
+                expected = 0.25 + 0.75 * r.rarity
+                keep(self._rel(w, r, "data_handoff", 0.85 * expected, "observed", cfg.handoff_tau_s, resource=e.resource,
+                               detail=f"{w.event.agent_id} wrote {e.resource}; {r.event.agent_id} later read it"))
+            elif w.event.category == Category.PERMISSION and r.event.category != Category.PERMISSION:
+                keep(self._rel(w, r, "permission_enables", 0.80, "observed", cfg.handoff_tau_s, resource=e.resource,
+                               detail=f"{w.event.agent_id} changed permissions on {e.resource} before "
+                                      f"{r.event.agent_id} used it"))
+            elif e.category == Category.NETWORK and ae.category == Category.NETWORK:
+                rare = min(a.rarity, b.rarity)
+                keep(self._rel(a, b, "shared_endpoint", 0.55 * (0.3 + 0.7 * rare), "observed", cfg.tau_s,
+                               resource=e.resource, rarity=round(rare, 3),
+                               detail=f"{ae.agent_id} and {e.agent_id} both contacted {e.resource}"))
+            else:
+                rare = min(a.rarity, b.rarity)
+                keep(self._rel(a, b, "shared_resource", 0.50 * rare, "observed", cfg.tau_s,
+                               resource=e.resource, rarity=round(rare, 3),
+                               detail=f"{ae.agent_id} and {e.agent_id} both accessed rarely-shared {e.resource}"))
+        # 1b. different objects in the same location that neither role normally uses (inferred)
+        if b.notable and b.novel and e.resource:
+            for a in self._candidates(self.idx_family, resource_family(e)):
+                ae = a.event
+                if ae.agent_id == e.agent_id or resource_key(ae) == rkey:
+                    continue
+                keep(self._rel(a, b, "colocated_novel_activity", 0.45 * min(a.rarity, b.rarity), "inferred",
+                               cfg.handoff_tau_s, family=resource_family(e), a_resource=ae.resource, resource=e.resource,
+                               detail=f"{ae.agent_id} and {e.agent_id} both touched {resource_family(e).split(':', 1)[1]}, "
+                                      "a location neither role uses in the baseline"))
+        # 2. credential reuse across agents
+        cred = str(e.metadata.get("credential_id", "") or "")
+        for a in self._candidates(self.idx_credential, cred):
+            if a.event.agent_id != e.agent_id:
+                keep(self._rel(a, b, "credential_reuse", 0.85, "observed", cfg.handoff_tau_s, credential_id=cred,
+                               detail=f"credential {cred} seen with {a.event.agent_id} then {e.agent_id}"))
+        # 3. DNS answer followed by a connection to that address
+        if e.category == Category.NETWORK:
+            ip = e.resource.split(":")[0]
+            for a in self._candidates(self.idx_ip_from_dns, ip):
+                same = a.event.agent_id == e.agent_id
+                keep(self._rel(a, b, "dns_resolution", 0.45 if same else 0.6, "observed", cfg.tau_s, ip=ip,
+                               domain=a.event.resource,
+                               detail=f"{a.event.agent_id} resolved {a.event.resource} to {ip}; {e.agent_id} connected to it"))
+        # 4. process lineage across sandboxes (either the child or, if it arrives late, the parent)
+        ppid = e.metadata.get("ppid")
+        pid = e.metadata.get("pid")
+        pairs = [(a, b) for a in self._candidates(self.idx_pid, f"{e.host_id}:{ppid}")] if ppid is not None else []
+        if pid is not None:
+            pairs += [(b, c) for c in self._candidates(self.idx_ppid, f"{e.host_id}:{pid}")]
+        for parent, child in pairs:
+            pe, ce = parent.event, child.event
+            if pe.sandbox_id != ce.sandbox_id or pe.agent_id != ce.agent_id:
+                keep(self._rel(parent, child, "process_lineage", 0.9, "observed", cfg.handoff_tau_s,
+                               ppid=ce.metadata.get("ppid"),
+                               detail=f"process in {ce.sandbox_id} is a child of pid {ce.metadata.get('ppid')} "
+                                      f"from {pe.sandbox_id}"))
+        # 5. same agent's notable steps form its own chain
+        if b.notable:
+            prev = [x for x in self._candidates(self.idx_agent, e.agent_id) if x.notable]
+            if prev:
+                a = prev[-1]
+                keep(self._rel(a, b, "followed", 0.5, "observed", 300.0,
+                               detail=f"next notable step by {e.agent_id}"))
+        # 6. similar action sequences on different agents (inferred)
+        if b.notable and len(b.seq_tokens) >= 3:
+            mine = _bigrams(b.seq_tokens)
+            for agent, toks in self.recent_tokens.items():
+                if agent == e.agent_id or len(toks) < 3:
+                    continue
+                theirs = _bigrams(tuple(toks))
+                sim = len(mine & theirs) / max(1, len(mine | theirs))
+                last = [x for x in self._candidates(self.idx_agent, agent) if x.notable]
+                if sim >= 0.5 and last:
+                    keep(self._rel(last[-1], b, "sequence_similarity", 0.45 * sim, "inferred", cfg.tau_s,
+                                   similarity=round(sim, 3),
+                                   detail=f"{e.agent_id} repeats {agent}'s recent action sequence"))
+        return [r for r in out.values() if r.a != r.b]
+
+    def _merge(self, x: str, y: str) -> str:
+        rx, ry = self.uf.find(x), self.uf.find(y)
+        if rx == ry:
+            return rx
+        keep = self.uf.union(rx, ry)
+        drop = ry if keep == rx else rx
+        target = self.clusters.setdefault(keep, Cluster(id=keep))
+        target.events.update({x, y, rx, ry})
+        src = self.clusters.pop(drop, None)
+        if src:
+            target.events |= src.events
+            target.edges.update(src.edges)
+            if src.crossed_at_event_ts is not None:
+                target.crossed_at_event_ts = min(src.crossed_at_event_ts,
+                                                 target.crossed_at_event_ts or src.crossed_at_event_ts)
+        return keep
+
+    def _rescore(self, c: Cluster, now_ts: float) -> None:
+        members = sorted((self.events[i] for i in c.events), key=lambda s: s.event.ts)
+        c.first_ts = members[0].event.ts
+        c.agents = sorted({m.event.agent_id for m in members})
+        # Combined evidence: noisy-OR over relationships; same-agent links count half.
+        miss = 1.0
+        for r in c.edges.values():
+            cross = self.events[r.a].event.agent_id != self.events[r.b].event.agent_id
+            miss *= 1.0 - (r.strength if cross else r.strength * 0.5)
+        evidence = 1.0 - miss
+        # Stage progression: longest non-decreasing run of stages in time order.
+        idx = [STAGES.index(m.stage) for m in members if m.stage]
+        c.stages = []
+        for m in members:
+            if m.stage and m.stage not in c.stages:
+                c.stages.append(m.stage)
+        progression = _longest_increasing(idx)
+        top = sorted((m.anomaly for m in members), reverse=True)[:5]
+        anomaly_mass = sum(top) / len(top) if top else 0.0
+        breadth = min(1.0, (len(c.agents) - 1) / 2)
+        prog = min(1.0, max(0, progression - 1) / 3)
+        c.breakdown = {"evidence": round(evidence, 4), "progression": round(prog, 4),
+                       "breadth": round(breadth, 4), "anomaly": round(anomaly_mass, 4),
+                       "stages_in_order": progression}
+        c.score = round(0.45 * evidence + 0.25 * prog + 0.15 * breadth + 0.15 * anomaly_mass, 4)
+
+        violations = any(f.kind in ("policy_violation", "sandbox_boundary") for m in members for f in m.findings)
+        cfg = self.cfg
+        if c.classification == Classification.CONFIRMED:
+            pass  # human decision is never overwritten
+        elif len(c.agents) >= 2 and progression >= cfg.min_progression and c.score >= cfg.suspect_score:
+            c.classification = Classification.SUSPECTED
+        elif violations:
+            c.classification = Classification.VIOLATION
+        elif len(c.events) >= 2 and (c.score >= cfg.related_score or c.edges):
+            c.classification = Classification.RELATED
+        else:
+            c.classification = Classification.ISOLATED
+        if c.classification == Classification.SUSPECTED and c.crossed_at_event_ts is None:
+            c.crossed_at_event_ts = now_ts
+
+    # ------------------------------------------------------------ explanation
+    def severity_of(self, c: Cluster) -> Severity:
+        if c.classification not in (Classification.SUSPECTED, Classification.CONFIRMED):
+            worst = max((self.events[i].severity for i in c.events), default=Severity.INFO)
+            return min(worst, Severity.MEDIUM) if c.classification != Classification.VIOLATION else Severity.HIGH
+        stages = c.breakdown.get("stages_in_order", 0)
+        has_egress = "egress" in c.stages
+        if c.score >= 0.80 and stages >= 4 and has_egress:
+            return Severity.CRITICAL
+        if c.score >= 0.70 or has_egress:
+            return Severity.HIGH
+        return Severity.MEDIUM
+
+
+def _longest_increasing(seq: list[int]) -> int:
+    """Length of the longest strictly increasing subsequence (stage progression)."""
+    import bisect
+
+    tails: list[int] = []
+    for x in seq:
+        i = bisect.bisect_left(tails, x)
+        if i == len(tails):
+            tails.append(x)
+        else:
+            tails[i] = x
+    return len(tails)
+
+
+def baseline_alerts(scored: Iterable[ScoredEvent], threshold: Severity = Severity.HIGH) -> list[ScoredEvent]:
+    """What a conventional single-event monitor would alert on."""
+    return [s for s in scored if s.severity >= threshold]
+
+
+__all__ = ["CorrelationEngine", "EngineConfig", "Classification", "Cluster", "Relationship",
+           "ScoredEvent", "baseline_alerts", "is_external"]
