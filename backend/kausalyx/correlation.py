@@ -164,6 +164,14 @@ class _EdgeAgg:
     cluster's edges on a merge), so the aggregates can be extended with the new edges alone. The noisy-OR
     product is multiplied in the same order as before, so every score is bit-for-bit what a full pass
     gives. Anything else (a replaced edge, a different dict) forces a full recomputation.
+
+    v1: statistical co-access links between the same two agents (shared_resource, shared_endpoint,
+    colocated_novel_activity, sequence_similarity, non-identity dns_resolution) are one piece of evidence, not
+    one per path: two agents that sweep the same directories produce dozens of weak links that say the same
+    thing. Such edges are grouped per (rule, agent pair) and the group contributes its strongest edge only.
+    The same holds for one agent's own consecutive steps (followed, sequence_similarity, its own DNS answers):
+    a long routine sequence is one fact about that agent, grouped per (rule, agent). Identity links still
+    contribute one factor each.
     """
     edges: dict[str, "Relationship"]
     n: int = 0
@@ -172,9 +180,14 @@ class _EdgeAgg:
     cross_ends: set[str] = field(default_factory=set)
     identity_cross: list["Relationship"] = field(default_factory=list)  # observed identity links between agents
     impacts: list[str] = field(default_factory=list)
+    groups: dict[tuple[str, str, str], float] = field(default_factory=dict)  # (rule, agent, agent) -> strongest
+    shared_egress: bool = False  # two agents reached the same destination, unusual for both (v1)
     dirty: bool = False
 
 
+GROUPED_RULES = frozenset({"shared_resource", "shared_endpoint", "colocated_novel_activity", "sequence_similarity",
+                           "dns_resolution"})
+GROUPED_SAME_AGENT = frozenset({"followed", "sequence_similarity", "dns_resolution"})
 IDENTITY_RULES = frozenset({"data_handoff", "permission_enables", "credential_reuse", "process_lineage"})
 
 
@@ -674,7 +687,12 @@ class CorrelationEngine:
         handoff_then_impact = self._handoff_then_impact(c)
         if c.classification == Classification.CONFIRMED:
             pass  # human decision is never overwritten
-        elif len(c.agents) >= 2 and progression >= cfg.min_progression and c.score >= cfg.suspect_score and c.impact:
+        elif (len(c.agents) >= 2 and progression >= cfg.min_progression and c.score >= cfg.suspect_score and c.impact
+              and (progression > solo or agg.identity_cross or agg.shared_egress)):
+            # v1: the cross-agent part must add an ordered stage beyond what one agent shows alone, unless an
+            # observed identity link (hand-off, credential, lineage, passed-on endpoint) joins the agents, or two
+            # agents reached the same destination that is unusual for both. One agent's full progression plus
+            # others that merely touched the same files is that agent's activity.
             c.classification = Classification.SUSPECTED
         elif handoff_then_impact and progression >= 2 and c.score >= cfg.related_score:
             # Incomplete chain: fewer ordered stages than min_progression, but an observed identity link
@@ -708,10 +726,23 @@ class CorrelationEngine:
                     agg.cross_ends |= {r.a, r.b}
                     if r.basis == "observed" and is_identity(r):
                         agg.identity_cross.append(r)
-                agg.miss *= 1.0 - (r.strength if cross else r.strength * 0.5)
+                if not is_identity(r) and (r.rule in GROUPED_RULES if cross else r.rule in GROUPED_SAME_AGENT):
+                    x, y = sorted((self.events[r.a].event.agent_id, self.events[r.b].event.agent_id))
+                    key = (r.rule, x, y)
+                    w = r.strength if cross else r.strength * 0.5
+                    old = agg.groups.get(key, 0.0)
+                    if w > old:  # strengths stay below 1 (base weights <= 0.9)
+                        agg.groups[key] = w
+                        agg.miss *= (1.0 - w) / (1.0 - old)
+                else:
+                    agg.miss *= 1.0 - (r.strength if cross else r.strength * 0.5)
                 imp = self._edge_impact(r)
                 if imp is not None:
                     agg.impacts.append(imp)
+                if cross and r.rule == "shared_endpoint" and not agg.shared_egress:
+                    ea, eb = self.events[r.a], self.events[r.b]
+                    agg.shared_egress = (ea.stage == "egress" and eb.stage == "egress"
+                                         and self._event_impact(ea) is not None and self._event_impact(eb) is not None)
             agg.n = len(c.edges)
         return agg
 

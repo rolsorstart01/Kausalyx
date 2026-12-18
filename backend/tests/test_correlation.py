@@ -171,8 +171,11 @@ def test_coordination_without_impact_is_kept_as_related_with_a_reason(engine):
     rollout = max(engine.clusters.values(), key=lambda c: len(c.agents))
     assert len(rollout.agents) == 3 and rollout.score >= engine.cfg.suspect_score
     assert rollout.classification == Classification.RELATED and "no impact indicator" in rollout.notes[0]
-    # the same chain becomes an incident once one member sends data to a new external destination
+    # one member alone reaching a new destination is that agent's activity (v1: the other agents add no stage)
     engine.ingest(ev("other", "net_connect", "203.0.113.9:443", t + 20, cat="network"))
+    assert all(c.classification != Classification.SUSPECTED for c in engine.clusters.values())
+    # a second member reaching the same unusual destination makes it a coordinated incident
+    engine.ingest(ev("rep", "net_connect", "203.0.113.9:443", t + 40, cat="network"))
     assert any(c.classification == Classification.SUSPECTED and c.impact for c in engine.clusters.values())
 
 
