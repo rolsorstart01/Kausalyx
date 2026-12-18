@@ -409,6 +409,10 @@ def main() -> None:
         def emit(raw: dict[str, Any]) -> None:
             print(json.dumps(raw), flush=True)
     stop = threading.Event()
+    # v1: a service manager stops the collector with SIGTERM; stop the loop and flush what is buffered instead
+    # of dying with events still in memory
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
     try:
         HostWatch(a.agent, a.watch, a.config, emit, key, interval=a.interval).run(stop, a.duration)
     except KeyboardInterrupt:
