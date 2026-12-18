@@ -114,7 +114,7 @@ def test_reconstruction_tags_every_statement(baseline):
     inc = next(iter(p.incidents.values()))
     recon = reconstruct(p.engine, inc.event_ids, inc.id)
     kinds = {s["kind"] for s in recon["statements"]}
-    assert kinds <= {"observed", "inferred", "hypothesis", "unknown"}
+    assert kinds <= {"observed", "link", "hypothesis", "unknown"}
     assert recon["classification"] != "confirmed_security_incident"  # never without a human
 
 

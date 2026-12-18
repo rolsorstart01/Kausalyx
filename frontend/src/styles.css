@@ -132,7 +132,7 @@ table.data tr.notable td:first-child { box-shadow: inset 2px 0 0 var(--amber); }
 .stmt { display: grid; grid-template-columns: 92px minmax(0, 1fr); overflow-wrap: anywhere; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .stmt:last-child { border-bottom: 0; }
 .kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; padding-top: 2px; }
-.kind.observed { color: var(--green); } .kind.inferred { color: var(--blue); } .kind.hypothesis { color: var(--amber); } .kind.unknown { color: var(--text-3); }
+.kind.observed { color: var(--green); } .kind.correlated { color: var(--text-2); } .kind.inferred { color: var(--blue); } .kind.hypothesis, .kind.suspected { color: var(--amber); } .kind.unverified { color: var(--text-3); } .kind.unknown { color: var(--text-3); }
 .evid { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 .evid button { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--text-2); cursor: pointer; }
 .evid button:hover { color: var(--text); border-color: var(--line-strong); }

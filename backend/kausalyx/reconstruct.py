@@ -155,9 +155,13 @@ def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str
 
     statements: list[dict[str, Any]] = []
 
-    def say(kind: str, text: str, events: list[str], relationships: list[str] | None = None) -> None:
-        statements.append({"id": f"S{len(statements) + 1}", "kind": kind, "text": text,
-                           "evidence_events": events, "relationships": relationships or []})
+    def say(kind: str, text: str, events: list[str], relationships: list[str] | None = None,
+            evidence_class: str | None = None) -> None:
+        st: dict[str, Any] = {"id": f"S{len(statements) + 1}", "kind": kind, "text": text,
+                              "evidence_events": events, "relationships": relationships or []}
+        if evidence_class:
+            st["evidence_class"] = evidence_class
+        statements.append(st)
 
     # Observed facts: one per notable event, straight from the record.
     for m in members:
@@ -166,13 +170,14 @@ def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str
             say("observed", f"{e.timestamp.strftime('%H:%M:%S')} {e.agent_id} ({e.sandbox_id}) {e.event_type} "
                             f"{e.resource or ''} [source {e.source}, integrity {e.integrity.value}]".strip(),
                 [e.event_id])
-    # Inferred relationships between agents.
+    # Links between agents, labelled by evidence class (observed / correlated / inferred).
     for r in rels:
         a, b = engine.events[r.a].event, engine.events[r.b].event
         if a.agent_id == b.agent_id:
             continue
-        say("inferred", f"{a.agent_id} {RULE_TEXT.get(r.rule, r.rule)} -> {b.agent_id} "
-                        f"(rule {r.rule}, {r.basis} link, strength {r.strength:.2f})", [r.a, r.b], [r.id])
+        say("link", f"{a.agent_id} {RULE_TEXT.get(r.rule, r.rule)} -> {b.agent_id} "
+                    f"(rule {r.rule}, {r.evidence_class} link, strength {r.strength:.2f})", [r.a, r.b], [r.id],
+            r.evidence_class)
 
     boundaries: list[dict[str, Any]] = []
     for m in members:
@@ -267,7 +272,7 @@ def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str
         "score": cluster.score if cluster else 0.0,
         "score_breakdown": cluster.breakdown if cluster else {},
         "summary": summary,
-        "what_happened": [s for s in statements if s["kind"] in ("hypothesis", "inferred")][:6],
+        "what_happened": [s for s in statements if s["kind"] in ("hypothesis", "link")][:6],
         "agents": list(agents.values()),
         "first_suspicious_event": {"event_id": first.event.event_id, "ts": first.event.timestamp.isoformat(),
                                    "agent_id": first.event.agent_id, "reasons": _why_notable(first, thr)},

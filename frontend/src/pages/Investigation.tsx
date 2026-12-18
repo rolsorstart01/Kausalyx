@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Bot, Network, ShieldOff } from 'lucide-react'
-import { api, dateTime, duration, epoch, label, LEVELS, time, type Analyst, type IncidentDetail, type Reconstruction, type Severity } from '../api'
+import { api, dateTime, duration, epoch, label, LEVELS, time, TRANSITIONS, type Analyst, type ExplainItem, type IncidentDetail, type Reconstruction, type Severity, type StatusChange } from '../api'
 import { can, useAction, useApp, useFetch } from '../hooks'
 import { ClassChip, Empty, ErrorNote, EvidenceIds, IntegrityChip, Panel, SevChip, SimChip } from '../components/ui'
 
-type Tab = 'reconstruction' | 'evidence' | 'analyst' | 'response'
+type Tab = 'reconstruction' | 'explanation' | 'evidence' | 'analyst' | 'response'
 
 export function Investigation() {
   const { iid = '' } = useParams()
@@ -37,7 +37,7 @@ export function Investigation() {
       )}
 
       <div className="tabs" role="tablist">
-        {(['reconstruction', 'evidence', 'analyst', 'response'] as Tab[]).map((t) => (
+        {(['reconstruction', 'explanation', 'evidence', 'analyst', 'response'] as Tab[]).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} type="button" onClick={() => setTab(t)}>
             {t === 'analyst' ? <><Bot size={14} />AI analyst</> : label(t)}
           </button>
@@ -45,6 +45,7 @@ export function Investigation() {
       </div>
 
       {tab === 'reconstruction' && <ReconView r={r} focus={focus} onPick={pick} />}
+      {tab === 'explanation' && <ExplanationView r={r} onPick={pick} />}
       {tab === 'evidence' && <Statements r={r} onPick={pick} />}
       {tab === 'analyst' && <AnalystView iid={inc.id} onPick={pick} />}
       {tab === 'response' && <Response d={d} reload={reload} />}
@@ -56,8 +57,19 @@ function Q({ n, q, children }: { n: number; q: string; children: React.ReactNode
   return <Panel title={<><span className="faint mono">{n}</span>&nbsp; {q}</>}>{children}</Panel>
 }
 
+const PROCESS_CATS = new Set(['process', 'tool'])
+
 function ReconView({ r, focus, onPick }: { r: Reconstruction; focus: string | null; onPick: (id: string) => void }) {
   const unknown = r.statements.filter((s) => s.kind === 'unknown')
+  const [fAgent, setFAgent] = useState(''), [fType, setFType] = useState(''), [fProc, setFProc] = useState('')
+  const [fFrom, setFFrom] = useState(''), [fTo, setFTo] = useState(''), [fLate, setFLate] = useState(false)
+  const agents = [...new Set(r.timeline.map((t) => t.agent_id))].sort()
+  const types = [...new Set(r.timeline.map((t) => t.event_type))].sort()
+  const procs = [...new Set(r.timeline.filter((t) => PROCESS_CATS.has(t.category)).map((t) => t.resource ?? ''))].filter(Boolean).sort()
+  const hhmm = (iso: string) => time(iso).slice(0, 5)
+  const shown = r.timeline.filter((t) => (!fAgent || t.agent_id === fAgent) && (!fType || t.event_type === fType)
+    && (!fProc || (PROCESS_CATS.has(t.category) && t.resource === fProc)) && (!fLate || t.late)
+    && (!fFrom || hhmm(t.ts) >= fFrom) && (!fTo || hhmm(t.ts) <= fTo))
   return (
     <div className="inv-cols">
       <div className="grid">
@@ -65,14 +77,24 @@ function ReconView({ r, focus, onPick }: { r: Reconstruction; focus: string | nu
           {r.what_happened.map((s) => <StatementRow key={s.id} s={s} onPick={onPick} />)}
         </Q>
         <Q n={2} q="In what order?">
-          <div className="timeline" style={{ margin: '-14px' }}>
-            {r.timeline.map((t) => (
+          <div className="filters" style={{ margin: '-14px -14px 0' }}>
+            <select className="input" value={fAgent} onChange={(e) => setFAgent(e.target.value)} aria-label="Filter by agent"><option value="">All agents</option>{agents.map((a) => <option key={a}>{a}</option>)}</select>
+            <select className="input" value={fProc} onChange={(e) => setFProc(e.target.value)} aria-label="Filter by process" disabled={!procs.length}><option value="">All processes</option>{procs.map((p) => <option key={p}>{p}</option>)}</select>
+            <select className="input" value={fType} onChange={(e) => setFType(e.target.value)} aria-label="Filter by event type"><option value="">All event types</option>{types.map((t) => <option key={t}>{t}</option>)}</select>
+            <input className="input" type="time" value={fFrom} onChange={(e) => setFFrom(e.target.value)} aria-label="From time (local)" />
+            <input className="input" type="time" value={fTo} onChange={(e) => setFTo(e.target.value)} aria-label="To time (local)" />
+            <label className="row muted"><input type="checkbox" checked={fLate} onChange={(e) => setFLate(e.target.checked)} />Late arrivals only</label>
+            <span className="faint">{shown.length} of {r.timeline.length}</span>
+          </div>
+          <div className="timeline" style={{ margin: '0 -14px -14px' }}>
+            {shown.length === 0 && <Empty>No events match these filters.</Empty>}
+            {shown.map((t) => (
               <div key={t.event_id} id={`tl-${t.event_id}`} className={`tl-item ${focus === t.event_id ? 'sel' : ''}`} onClick={() => onPick(t.event_id)}>
                 <span className="mono faint">{time(t.ts)}</span>
                 <span className="rail"><span className={`dot ${t.findings.length ? 'red' : t.notable ? 'amber' : ''}`} /></span>
                 <span>
                   <span className="mono">{t.agent_id}</span> · {t.event_type} <span className="mono muted">{t.resource}</span>
-                  <span className="row" style={{ marginTop: 3 }}><SevChip sev={t.severity} /><IntegrityChip v={t.integrity} /><span className="faint">stage {t.stage} · anomaly {t.anomaly.toFixed(2)}</span></span>
+                  <span className="row" style={{ marginTop: 3 }}><SevChip sev={t.severity} /><IntegrityChip v={t.integrity} />{t.late && <span className="chip amber" title="Arrived after later events had already been received">late +{Math.round(t.late_by_s ?? 0)}s</span>}<span className="faint">{t.stage ? `stage ${t.stage} · ` : ""}anomaly {t.anomaly.toFixed(2)}</span></span>
                   {focus === t.event_id && t.why_notable.length > 0 && <ul className="faint" style={{ margin: '6px 0 0', paddingLeft: 16 }}>{t.why_notable.map((w) => <li key={w}>{w}</li>)}</ul>}
                 </span>
               </div>
@@ -81,11 +103,12 @@ function ReconView({ r, focus, onPick }: { r: Reconstruction; focus: string | nu
         </Q>
         <Q n={3} q="How are the events connected?">
           <div className="table-wrap" style={{ margin: '-14px' }}><table className="data">
-            <thead><tr><th>Link</th><th>Basis</th><th>Strength</th><th>Evidence</th></tr></thead>
+            <thead><tr><th>Link</th><th>Evidence class</th><th>Strength</th><th>Evidence</th></tr></thead>
             <tbody>{r.relationships.map((x) => (
               <tr key={x.id}>
-                <td>{label(x.rule)}<div className="faint">{String(x.evidence.detail ?? '')}</div></td>
-                <td><span className={`chip ${x.basis === 'observed' ? 'green' : ''}`}>{x.basis}</span></td>
+                <td>{label(x.rule)}<div className="faint">{x.explanation ?? String(x.evidence.detail ?? '')}</div></td>
+                <td><span className={`chip ${(x.evidence_class ?? x.basis) === 'observed' ? 'green' : ''}`}>{x.evidence_class ?? x.basis}</span>
+                  {x.order_uncertain && <span className="chip amber" title="The two events are within the tolerated clock skew; which came first is not certain">order uncertain</span>}</td>
                 <td className="mono">{x.strength.toFixed(2)}</td>
                 <td><EvidenceIds ids={[x.a, x.b]} onPick={onPick} /></td>
               </tr>
@@ -100,6 +123,15 @@ function ReconView({ r, focus, onPick }: { r: Reconstruction; focus: string | nu
           )}
         </Q>
         <Q n={5} q="What is uncertain or unknown?">
+          {r.completeness && (
+            <div style={{ marginBottom: 10 }}>
+              <div className="row"><span className="faint">Telemetry completeness</span>
+                <span className={`chip ${r.completeness.rating === 'complete' ? 'green' : r.completeness.rating === 'partial' ? 'amber' : 'red'}`}>{r.completeness.rating}</span></div>
+              <ul className="faint" style={{ margin: '6px 0 0', paddingLeft: 16 }}>{r.completeness.reasons.map((x) => <li key={x}>{x}</li>)}
+                {r.completeness.collector_limitations.map((l) => <li key={l.collector + l.capability}>{l.collector}: {label(l.capability)} {l.statement}</li>)}</ul>
+              <p className="faint" style={{ marginTop: 4 }}>{r.completeness.note}</p>
+            </div>
+          )}
           <ul style={{ margin: 0, paddingLeft: 16 }}>
             {r.uncertainties.map((u, i) => <li key={i}>{u.text}</li>)}
             {unknown.map((s) => <li key={s.id}>{s.text}</li>)}
@@ -144,10 +176,51 @@ function ReconView({ r, focus, onPick }: { r: Reconstruction; focus: string | nu
   )
 }
 
+function ExplainRows({ items, onPick }: { items: ExplainItem[]; onPick: (id: string) => void }) {
+  if (!items.length) return <p className="faint">None.</p>
+  return (
+    <>{items.map((it, i) => {
+      const ids = (it.evidence_events as string[] | undefined) ?? [it.event_id, it.from_event, it.to_event].filter(Boolean) as string[]
+      const text = it.text ?? (it.rule ? `${label(String(it.rule))}: ${String(it.from_agent)} → ${String(it.to_agent)} (${String(it.explanation)})`
+        : it.event_type ? `${time(String(it.ts))} ${String(it.agent_id)} ${String(it.event_type)} ${String(it.resource ?? '')}`
+          : it.agent_id ? `${String(it.agent_id)} · ${String(it.role ?? '')} · ${String(it.host_id)}` : '')
+      return (
+        <div key={i} className="stmt" style={{ margin: '0 -14px' }}>
+          <span className={`kind ${it.label}`}>{it.label}</span>
+          <span>{text}{it.order_uncertain ? <> <span className="chip amber">order uncertain</span></> : null}<EvidenceIds ids={ids} onPick={onPick} /></span>
+        </div>
+      )
+    })}</>
+  )
+}
+
+function ExplanationView({ r, onPick }: { r: Reconstruction; onPick: (id: string) => void }) {
+  const ex = r.explanation
+  if (!ex) return <Empty>This server does not provide a structured explanation.</Empty>
+  return (
+    <div className="grid">
+      <div className="notice">Each line is labelled with how it is known. A resemblance to an attack pattern is not proof that an attack occurred.</div>
+      <Q n={1} q="Incident summary"><ExplainRows items={[ex.incident_summary]} onPick={onPick} /></Q>
+      <Q n={2} q="Suspected behaviour"><ExplainRows items={ex.suspected_behaviour} onPick={onPick} /></Q>
+      <Q n={3} q="Agents involved"><ExplainRows items={ex.agents_involved} onPick={onPick} /></Q>
+      <Q n={4} q="Event sequence"><ExplainRows items={ex.event_sequence} onPick={onPick} /></Q>
+      <Q n={5} q="Key relationships"><ExplainRows items={ex.key_relationships} onPick={onPick} /></Q>
+      <Q n={6} q="Supporting evidence"><ExplainRows items={ex.supporting_evidence} onPick={onPick} /></Q>
+      <Q n={7} q="Alternative benign explanations"><ExplainRows items={ex.alternative_benign_explanations} onPick={onPick} /></Q>
+      <Q n={8} q="Missing evidence"><ExplainRows items={ex.missing_evidence} onPick={onPick} /></Q>
+      <Q n={9} q="Confidence and why">
+        <div className="row"><span className={`chip ${ex.confidence.level === 'high' ? 'green' : ex.confidence.level === 'medium' ? 'amber' : ''}`}>{ex.confidence.level} confidence</span></div>
+        <p className="muted" style={{ marginTop: 6 }}>{ex.confidence.text}</p>
+      </Q>
+      <Q n={10} q="Recommended investigation steps"><ExplainRows items={ex.recommended_investigation_steps} onPick={onPick} /></Q>
+    </div>
+  )
+}
+
 function StatementRow({ s, onPick }: { s: Reconstruction['statements'][number]; onPick: (id: string) => void }) {
   return (
     <div className="stmt" style={{ margin: '0 -14px' }}>
-      <span className={`kind ${s.kind}`}>{s.kind === 'observed' ? 'observed fact' : s.kind === 'inferred' ? 'inferred link' : s.kind}</span>
+      <span className={`kind ${s.kind === 'link' ? s.evidence_class ?? 'inferred' : s.kind}`}>{s.kind === 'observed' ? 'observed fact' : s.kind === 'link' ? `${s.evidence_class ?? 'inferred'} link` : s.kind}</span>
       <span>{s.text}<EvidenceIds ids={s.evidence_events} onPick={onPick} /></span>
     </div>
   )
@@ -175,7 +248,7 @@ function AnalystView({ iid, onPick }: { iid: string; onPick: (id: string) => voi
       <ErrorNote error={error} />
       {a && (
         <>
-          <div className="row"><span className="chip">{a.provider}</span><span className="chip">{a.status === 'model' ? 'language model' : 'deterministic fallback'}</span>{a.rejected_reason && <span className="chip amber">model output rejected: {a.rejected_reason}</span>}</div>
+          <div className="row">{a.experimental && <span className="chip amber" title="Optional language-model analyst; not used for detection">experimental</span>}<span className="chip">{a.provider}</span><span className="chip">{a.status === 'model' ? 'language model' : 'deterministic fallback'}</span>{a.rejected_reason && <span className="chip amber">model output rejected: {a.rejected_reason}</span>}</div>
           <Panel title="Summary"><p>{a.output.summary}</p><p className="muted" style={{ marginTop: 8 }}>{a.output.timeline_summary}</p></Panel>
           <Panel title="Connections" pad={false}>{a.output.connections.map((c) => <div className="stmt" key={c.relationship_id}><span className="kind inferred mono" style={{ textTransform: 'none' }}>{c.relationship_id.split(':')[0]}</span><span>{c.explanation}</span></div>)}</Panel>
           <div className="inv-cols">
@@ -200,6 +273,10 @@ function Response({ d, reload }: { d: IncidentDetail; reload: () => void }) {
   const [verification, setVerification] = useState('')
   const [wl, setWl] = useState(d.reconstruction.agents[0]?.workload_id ?? '')
   const [reason, setReason] = useState('')
+  const [note, setNote] = useState('')
+  const [restate, setRestate] = useState<Record<string, string>>({})
+  const { data: history } = useFetch<StatusChange[]>(`/incidents/${iid}/history`)
+  const next = TRANSITIONS[d.incident.status] ?? []
 
   return (
     <div className="grid">
@@ -211,9 +288,17 @@ function Response({ d, reload }: { d: IncidentDetail; reload: () => void }) {
             <div className="grid">
               <div className="row">
                 <span className="faint" style={{ width: 90 }}>Status</span>
-                {['open', 'investigating', 'contained', 'closed'].map((s) => (
-                  <button key={s} type="button" className={`btn sm ${d.incident.status === s ? 'primary' : ''}`} disabled={!isAnalyst || busy} onClick={() => act(() => api.post(`/incidents/${iid}/status`, { status: s }))}>{s === 'investigating' ? 'Mark investigated' : label(s)}</button>
+                <span className="chip">{label(d.incident.status)}</span>
+                {next.map((s) => (
+                  <button key={s} type="button" className="btn sm" disabled={!isAnalyst || busy || (s === 'benign' && note.trim().length < 10)}
+                    title={s === 'benign' ? 'Needs a reason of at least 10 characters' : undefined}
+                    onClick={() => act(async () => { await api.post(`/incidents/${iid}/status`, { status: s, note }); setNote('') })}>
+                    {s === 'benign' ? 'Mark benign / false positive' : s === 'reopened' ? 'Reopen' : s === 'investigating' ? 'Start investigating' : `Mark ${label(s)}`}</button>
                 ))}
+              </div>
+              <div className="row">
+                <span className="faint" style={{ width: 90 }}>Note</span>
+                <input className="input" style={{ flex: 1 }} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reason for the status change (required for benign)" aria-label="Status note" disabled={!isAnalyst} />
               </div>
               <div className="row">
                 <span className="faint" style={{ width: 90 }}>Assign</span>
@@ -253,7 +338,8 @@ function Response({ d, reload }: { d: IncidentDetail; reload: () => void }) {
                   <span className="faint">by {q.requested_by} · {epoch(q.requested_at)}{q.decided_by ? ` · decided by ${q.decided_by}` : ''}</span>
                   {q.status === 'pending' && isAdmin && q.requested_by !== user.username && (
                     <>
-                      <button className="btn sm danger" type="button" disabled={busy} onClick={() => act(() => api.post(`/isolation/${q.id}/decision`, { approve: true }))}>Approve</button>
+                      <input className="input" value={restate[q.id] ?? ''} onChange={(e) => setRestate({ ...restate, [q.id]: e.target.value })} placeholder="Type the workload id to approve" aria-label="Restate workload id" />
+                      <button className="btn sm danger" type="button" disabled={busy || restate[q.id] !== q.workload_id} onClick={() => act(() => api.post(`/isolation/${q.id}/decision`, { approve: true, workload_id: restate[q.id] }))}>Approve</button>
                       <button className="btn sm" type="button" disabled={busy} onClick={() => act(() => api.post(`/isolation/${q.id}/decision`, { approve: false }))}>Reject</button>
                     </>
                   )}
@@ -271,6 +357,15 @@ function Response({ d, reload }: { d: IncidentDetail; reload: () => void }) {
               <div key={n.id} className="stmt" style={{ gridTemplateColumns: '80px 1fr' }}>
                 <span className={`chip ${n.status === 'delivered' || n.status === 'stored' ? 'green' : n.status === 'failed' ? 'red' : ''}`}>{n.status}</span>
                 <span>{n.channel} → <span className="mono">{n.destination}</span> ({n.audience})<div className="faint">{epoch(n.created_at)} · {n.provider_response}</div></span>
+              </div>
+            ))}
+          </Panel>
+          <Panel title="Status history" pad={false}>
+            {!history?.length && <Empty>No status changes yet.</Empty>}
+            {history?.map((h, i) => (
+              <div key={i} className="stmt" style={{ gridTemplateColumns: '110px 1fr' }}>
+                <span className="faint mono">{epoch(h.at)}</span>
+                <span><b>{h.actor}</b> {h.from_status ? label(h.from_status) : '—'} → {label(h.to_status)}{h.note ? <span className="faint"> · {h.note}</span> : null}</span>
               </div>
             ))}
           </Panel>
