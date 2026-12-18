@@ -575,6 +575,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await socket.close(code=1013, reason="too many live connections; try again later")
             return
         expires = float(claims.get("exp", time.time() + settings.token_ttl_s))
+        recv: asyncio.Future | None = None
         try:
             # tells the client where the stream starts; after a reconnect it reloads state from the REST API
             await socket.send_text(json.dumps({"type": "hello", "seq": svc().hub.seq}))
@@ -586,16 +587,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if sub.queue.empty() and sub.lagged.is_set():
                     await socket.close(code=4409, reason="client fell behind; reload state")
                     return
-                try:
-                    msg = await asyncio.wait_for(sub.queue.get(), timeout=min(left, 15.0))
-                except asyncio.TimeoutError:
+                # wait for an update, the client going away (or the server shutting down), or the keep-alive tick;
+                # without watching receive() a vanished client held its handler open until the next send
+                if recv is None:
+                    recv = asyncio.ensure_future(socket.receive())
+                get = asyncio.ensure_future(sub.queue.get())
+                done, _ = await asyncio.wait({get, recv}, timeout=min(left, 15.0), return_when=asyncio.FIRST_COMPLETED)
+                if recv in done:
+                    get.cancel()
+                    if recv.result().get("type") == "websocket.disconnect":
+                        return
+                    recv = None  # clients have nothing to say after the token; ignore and keep listening
+                    continue
+                if get not in done:
+                    get.cancel()
                     if time.time() < expires:  # keep-alive; an expired token is closed at the top of the loop
                         await socket.send_text(json.dumps({"type": "ping", "seq": svc().hub.seq}))
                     continue
-                await socket.send_text(json.dumps(msg, default=str))
+                await socket.send_text(json.dumps(get.result(), default=str))
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
+            if recv is not None:
+                recv.cancel()
             svc().hub.unsubscribe(sub)
 
     # -------------------------------------------------------------- static web app
