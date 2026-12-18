@@ -5,6 +5,7 @@ import { label, type Graph, type IncidentDetail, type IncidentSummary } from '..
 import { useFetch } from '../hooks'
 import { ClassChip, Empty, ErrorNote, SevChip, SimChip } from '../components/ui'
 import { IncidentGraph } from '../components/IncidentGraph'
+import { ChainAssessment } from '../components/ChainAssessment'
 
 export function GraphPage() {
   const { iid } = useParams()
@@ -14,6 +15,8 @@ export function GraphPage() {
   const { data: graph, error } = useFetch<Graph>(iid ? `/incidents/${iid}/graph` : null)
   const { data: detail } = useFetch<IncidentDetail>(iid ? `/incidents/${iid}` : null)
   const inc = detail?.incident
+  // the graph owns selection; clicking an evidence id here selects that event's node there
+  const pickEvent = (id: string) => document.querySelector(`[data-event="${CSS.escape(id)}"]`)?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
   return (
     <div className="page">
@@ -39,6 +42,7 @@ export function GraphPage() {
           <span className="muted">{inc.agents.length} agents · {inc.events} events · score {inc.score.toFixed(2)}</span>
         </div>
       )}
+      {detail && iid && <ChainAssessment recon={detail.reconstruction} iid={iid} onPickEvent={pickEvent} />}
       {graph && detail && <IncidentGraph key={iid} graph={graph} recon={detail.reconstruction} />}
     </div>
   )

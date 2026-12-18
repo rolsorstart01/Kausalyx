@@ -133,7 +133,7 @@ export function IncidentGraph({ graph, recon }: { graph: Graph; recon: Reconstru
               const violation = (n.findings ?? []).some((f) => f === 'policy_violation' || f === 'sandbox_boundary')
               return (
                 <g key={n.id} className={`g-node ${dim(n.id)}`} onClick={() => setSel({ node: n.id })} tabIndex={0} role="button"
-                  aria-label={`event ${n.label} by ${n.agent_id}`} onKeyDown={(k) => k.key === 'Enter' && setSel({ node: n.id })}>
+                  data-event={n.event_id}                  aria-label={`event ${n.label} by ${n.agent_id}`} onKeyDown={(k) => k.key === 'Enter' && setSel({ node: n.id })}>
                   {n.id === firstId && <circle cx={p.x} cy={p.y} r={R + 6} fill="none" stroke="#e5a13a" strokeDasharray="3 3" />}
                   <circle cx={p.x} cy={p.y} r={R} fill={sel.node === n.id ? '#e5a13a' : '#16181c'}
                     stroke={violation ? '#e5534b' : n.notable ? '#e5a13a' : '#6d727b'} strokeWidth={2} />
@@ -185,6 +185,7 @@ function Inspector({ graph, sel, onSelect, onPickEvent, recon }: {
           <dt>Confidence</dt><dd>{e.confidence.toFixed(2)}</dd>
           {rel && <><dt>Why</dt><dd>{String(rel.evidence.detail ?? '')}</dd></>}
           {rel && rel.evidence.dt_seconds !== undefined && <><dt>Time gap</dt><dd>{String(rel.evidence.dt_seconds)} s</dd></>}
+          <dt>Uncertainty</dt><dd>{uncertainty(e, rel?.evidence)}</dd>
         </dl>
         <div><span className="faint">Evidence events</span><EvidenceIds ids={e.evidence_events} onPick={onPickEvent} /></div>
         {e.basis === 'inferred' && <p className="faint">Inferred from statistical similarity. It is not proof that one agent caused another's action.</p>}
@@ -248,6 +249,13 @@ function Legend() {
       <span><svg width="22" height="18"><circle cx="11" cy="9" r="8" fill="none" stroke="#e5a13a" strokeDasharray="3 3" /></svg>Earliest suspicious event</span>
     </div>
   )
+}
+
+function uncertainty(e: GraphEdge, ev?: Record<string, unknown>): string {
+  const sure = e.confidence >= 0.7 ? 'strong' : e.confidence >= 0.4 ? 'moderate' : 'weak'
+  const parts = [`${sure} link (${e.confidence.toFixed(2)})`, e.basis === 'observed' ? 'both ends recorded' : 'statistical, not a recorded hand-off']
+  if (ev?.shared_in_baseline) parts.push('this credential is normally shared, so its reuse means less')
+  return parts.join('; ')
 }
 
 const short = (s: string, n: number) => (s.length > n ? `…${s.slice(-(n - 1))}` : s)
