@@ -47,7 +47,8 @@ class IngestResult:
 class Pipeline:
     def __init__(self, baseline: Baseline, config: EngineConfig | None = None,
                  policies: dict[str, SandboxPolicy] | None = None, collector_keys: dict[str, bytes] | None = None,
-                 allow_replay: bool = False, silence_s: float = 240.0, known=None, max_age_s: float | None = None):
+                 allow_replay: bool = False, silence_s: float = 240.0, known=None, max_age_s: float | None = None,
+                 anchors: dict[str, str] | None = None):
         self.normaliser = Normaliser(collector_keys, allow_replay=allow_replay, known=known, max_age_s=max_age_s)
         self.engine = CorrelationEngine(baseline, config, policies)
         self.silence_s = silence_s
@@ -56,6 +57,11 @@ class Pipeline:
         self._collector_last: dict[str, tuple[float, Event]] = {}
         self._silenced: set[str] = set()
         self._next = 1
+        # v1: anchor event id -> incident id, from storage; a new incident containing an anchor reuses its id
+        self.anchors: dict[str, str] = dict(anchors or {})
+        for iid in self.anchors.values():
+            if iid.startswith("KX-") and iid[3:].isdigit():
+                self._next = max(self._next, int(iid[3:]) + 1)
         self.stats = {"accepted": 0, "duplicate": 0, "rejected": 0}
 
     # ----------------------------------------------------------------- ingest
@@ -141,11 +147,14 @@ class Pipeline:
             inc.version += 1
             created = False
         else:
-            inc = IncidentState(id=f"KX-{self._next:04d}", event_ids=set(c.events), classification=c.classification,
+            anchored = sorted({self.anchors[e] for e in c.events if e in self.anchors} - self.incidents.keys())
+            iid = anchored[0] if anchored else f"KX-{self._next:04d}"
+            if not anchored:
+                self._next += 1
+            inc = IncidentState(id=iid, event_ids=set(c.events), classification=c.classification,
                                 score=c.score, severity=sev, first_event_ts=c.first_ts,
                                 detected_event_ts=c.crossed_at_event_ts or self.engine.latest_ts,
                                 detected_wall=time.time(), agents=c.agents)
-            self._next += 1
             self.incidents[inc.id] = inc
             created = True
         for e in inc.event_ids:

@@ -13,6 +13,57 @@ from typing import Any, Iterator
 MIGRATIONS = Path(__file__).parent / "migrations"
 
 
+def check_file(path: Path | str) -> dict[str, Any]:
+    """Integrity check of a database file: SQLite's own check, the audit chain, and row counts."""
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        ok = con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        counts = {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                  for t in ("events", "incidents", "audit_log", "users") if t in tables}
+        version = con.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] if "schema_version" in tables else None
+        prev, chain_ok = "genesis", True
+        if "audit_log" in tables:
+            for seq, ts, actor, action, target, detail, prev_hash, h in con.execute(
+                    "SELECT seq, ts, actor, action, target, detail, prev_hash, hash FROM audit_log ORDER BY seq"):
+                exp = hashlib.sha256(f"{prev}|{ts}|{actor}|{action}|{target}|{detail}".encode()).hexdigest()
+                if prev_hash != prev or h != exp:
+                    chain_ok = False
+                    break
+                prev = h
+    finally:
+        con.close()
+    return {"ok": ok and chain_ok, "integrity_check": ok, "audit_chain": chain_ok, "schema_version": version,
+            "counts": counts}
+
+
+def restore_file(backup: Path | str, db_path: Path | str) -> dict[str, Any]:
+    """Replace the database at db_path with a verified backup. The server must be stopped. The current file is
+    kept next to it as <name>.pre-restore-<time> (with its -wal/-shm if present)."""
+    backup, db_path = Path(backup), Path(db_path)
+    check = check_file(backup)
+    if not check["ok"]:
+        raise RuntimeError(f"backup failed verification, not restored: {check}")
+    kept = None
+    if db_path.exists():
+        kept = db_path.with_name(f"{db_path.name}.pre-restore-{int(time.time())}")
+        src = sqlite3.connect(str(db_path))
+        try:
+            dst = sqlite3.connect(str(kept))
+            src.backup(dst)
+            dst.close()
+        finally:
+            src.close()
+    src = sqlite3.connect(f"file:{backup}?mode=ro", uri=True)
+    dst = sqlite3.connect(str(db_path))
+    try:
+        src.backup(dst)
+    finally:
+        src.close()
+        dst.close()
+    return {"restored_from": str(backup), "previous_copy": str(kept) if kept else None, **check_file(db_path)}
+
+
 class Database:
     def __init__(self, path: Path | str):
         self.path = str(path)
@@ -79,6 +130,24 @@ class Database:
                 return False, r["seq"]
             prev = r["hash"]
         return True, None
+
+    # ------------------------------------------------------------------ backup (v1)
+    def backup_to(self, dest: Path | str) -> dict[str, Any]:
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            raise FileExistsError(f"{dest} already exists; refusing to overwrite a backup")
+        with self.lock:
+            target = sqlite3.connect(str(dest))
+            try:
+                self.conn.backup(target)
+            finally:
+                target.close()
+        check = check_file(dest)
+        if not check["ok"]:
+            dest.unlink(missing_ok=True)
+            raise RuntimeError(f"backup failed verification: {check}")
+        return check
 
     def iter_events(self) -> Iterator[dict[str, Any]]:
         """Stored events in the order they were accepted (v1: arrival order, not timestamp order, so a restart

@@ -33,26 +33,64 @@ log = logging.getLogger("kausalyx.service")
 MAX_SUBSCRIBER_BACKLOG = 2000
 
 
+MAX_WS_SUBSCRIBERS = 64
+
+
+class Subscriber:
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(MAX_SUBSCRIBER_BACKLOG)
+        self.lagged = asyncio.Event()  # set when the client fell behind and messages were dropped
+
+
 class Hub:
-    """Fan-out of live updates to WebSocket subscribers."""
+    """Fan-out of live updates to WebSocket subscribers.
+
+    v1: every message carries a hub sequence number. A client that falls MAX_SUBSCRIBER_BACKLOG messages behind is
+    not dropped silently: it is marked lagged, its socket is closed with code 4409 once it has drained what it
+    has, and the client reloads state from the REST API on reconnect. The number of subscribers is capped."""
 
     def __init__(self) -> None:
-        self.subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self.subscribers: set[Subscriber] = set()
+        self.seq = 0
+        self.dropped_clients = 0
+        self.loop: asyncio.AbstractEventLoop | None = None
 
-    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(MAX_SUBSCRIBER_BACKLOG)
-        self.subscribers.add(q)
-        return q
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Ingest runs in worker threads; asyncio queues may only be touched from the event loop's thread."""
+        self.loop = loop
 
-    def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
-        self.subscribers.discard(q)
+    def subscribe(self) -> Subscriber | None:
+        if len(self.subscribers) >= MAX_WS_SUBSCRIBERS:
+            return None
+        sub = Subscriber()
+        self.subscribers.add(sub)
+        return sub
+
+    def unsubscribe(self, sub: Subscriber) -> None:
+        self.subscribers.discard(sub)
 
     def publish(self, msg: dict[str, Any]) -> None:
-        for q in list(self.subscribers):
+        loop = self.loop
+        if loop is not None and loop.is_running():
             try:
-                q.put_nowait(msg)
-            except asyncio.QueueFull:  # slow client: drop it rather than stall ingestion
-                self.subscribers.discard(q)
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not loop:
+                loop.call_soon_threadsafe(self._publish, msg)
+                return
+        self._publish(msg)
+
+    def _publish(self, msg: dict[str, Any]) -> None:
+        self.seq += 1
+        msg = {**msg, "seq": self.seq}
+        for sub in list(self.subscribers):
+            try:
+                sub.queue.put_nowait(msg)
+            except asyncio.QueueFull:  # slow client: stop feeding it and tell it to resynchronise
+                self.subscribers.discard(sub)
+                sub.lagged.set()
+                self.dropped_clients += 1
 
 
 def event_view(se: ScoredEvent) -> dict[str, Any]:
@@ -92,7 +130,9 @@ class Service:
         """Fresh pipeline from current config, then replay stored events."""
         self.pipeline = Pipeline(self.baseline, EngineConfig.from_dict(self.db.get_config("engine", {})),
                                  self.policies(), self.settings.collector_keys, allow_replay=self.settings.allow_replay,
-                                 known=self.db.known_event, max_age_s=self.settings.max_event_age_s or None)
+                                 known=self.db.known_event, max_age_s=self.settings.max_event_age_s or None,
+                                 anchors={r["anchor_event"]: r["incident_id"]
+                                          for r in self.db.all("SELECT incident_id, anchor_event FROM incident_anchors")})
         self._seq = self.db.next_ingest_seq()
         n = 0
         for body in self.db.iter_events():
@@ -107,10 +147,88 @@ class Service:
             if row["id"] in self.pipeline.incidents:
                 self.pipeline.mark_confirmed(row["id"])
         self._notified = {i.id: i.severity for i in self.pipeline.incidents.values()}
+        for inc in self.pipeline.incidents.values():  # backfill anchors for databases from before v1
+            self._anchor(inc)
         log.info("replayed %d events, %d incidents", n, len(self.pipeline.incidents))
+
+    def _anchor(self, inc: IncidentState) -> None:
+        eng = self.pipeline.engine.events
+        first = min((e for e in inc.event_ids if e in eng), key=lambda e: (eng[e].ts, eng[e].arrival), default=None)
+        if first is not None:
+            self.db.execute("INSERT OR IGNORE INTO incident_anchors(incident_id, anchor_event, created_at) VALUES (?,?,?)",
+                            (inc.id, first, time.time()))
+            self.pipeline.anchors.setdefault(first, inc.id)
 
     # ---------------------------------------------------------------- ingest
     def ingest(self, raws: list[dict[str, Any]], fmt: str = "native", simulated: bool = False) -> dict[str, Any]:
+        """Ingest one request's events. v1: one lock and one database transaction per request. Requests are
+        processed one at a time (the engine is not thread-safe), stored events and engine state change together,
+        and live updates are published only after the commit. If the database write fails (disk full, I/O
+        error) the transaction is rolled back and the engine is rebuilt from what is stored, so memory never
+        holds events the database does not."""
+        outbox: list[dict[str, Any]] = []
+        with self.db.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                out = self._ingest_locked(raws, fmt, simulated, outbox)
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                log.exception("ingest failed; rolled back and rebuilding the engine from stored events")
+                self.rebuild()
+                raise
+        for m in outbox:
+            if "__notify__" in m:
+                self.enqueue_notification(*m["__notify__"])
+            else:
+                self.hub.publish(m)
+        return out
+
+    # ---------------------------------------------------------------- data management (v1)
+    def apply_retention(self, days: float, actor: str = "system") -> dict[str, Any]:
+        """Delete telemetry older than `days` that is not part of any incident, and raw ingest records older than
+        `days`. Incident events are never removed by retention (an incident's evidence stays complete); incident
+        ids stay stable through their anchors. The engine is rebuilt from what remains."""
+        if days < 1:
+            raise ValueError("retention must keep at least one day")
+        cutoff = time.time() - days * 86400
+        with self.db.lock:
+            members = {e for inc in self.pipeline.incidents.values() for e in inc.event_ids}
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self.db.execute("CREATE TEMP TABLE IF NOT EXISTS keep_events(event_id TEXT PRIMARY KEY)")
+                self.db.execute("DELETE FROM keep_events")
+                self.db.conn.executemany("INSERT OR IGNORE INTO keep_events VALUES (?)", [(e,) for e in members])
+                ev = self.db.execute("DELETE FROM events WHERE ts < ? AND event_id NOT IN (SELECT event_id FROM keep_events)",
+                                     (cutoff,)).rowcount
+                raw = self.db.execute("DELETE FROM raw_ingest WHERE received < ?", (cutoff,)).rowcount
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.audit(actor, "retention", None, {"days": days, "cutoff": cutoff, "events_deleted": ev,
+                                                     "raw_ingest_deleted": raw, "incident_events_kept": len(members)})
+            self.rebuild()
+        return {"cutoff": cutoff, "events_deleted": ev, "raw_ingest_deleted": raw, "incident_events_kept": len(members)}
+
+    def backup(self, dest: Path, actor: str = "system") -> dict[str, Any]:
+        """Consistent online copy with SQLite's backup API, checked with PRAGMA integrity_check."""
+        out = self.db.backup_to(dest)
+        self.db.audit(actor, "backup", None, {"path": str(dest), **out})
+        return out
+
+    def enqueue_notification(self, incident_id: str, reason: str) -> None:
+        """Thread-safe: hand a notification to the async worker (asyncio queues belong to the loop's thread)."""
+        q, loop = self.notify_queue, self.hub.loop
+        if q is None:
+            return
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(q.put_nowait, (incident_id, reason))
+        else:
+            q.put_nowait((incident_id, reason))
+
+    def _ingest_locked(self, raws: list[dict[str, Any]], fmt: str, simulated: bool,
+                       outbox: list[dict[str, Any]]) -> dict[str, Any]:
         counts = {"accepted": 0, "duplicate": 0, "rejected": 0}
         reasons: list[str] = []
         for raw in raws:
@@ -130,7 +248,7 @@ class Service:
                 if len(reasons) < 20:
                     reasons.append(f"{raw.get('event_id', '?') if isinstance(raw, dict) else '?'}: {res.reason}")
                 continue
-            self._after_ingest(res)
+            self._after_ingest(res, outbox)
         return {"counts": counts, "reasons": reasons}
 
     def _track_collector(self, e: Any) -> None:
@@ -177,7 +295,7 @@ class Service:
         st = self.pipeline.normaliser.sequences.streams.get(f"{c.get('source')}/{c['instance']}")
         return {"late_filled": st.late_filled if st else 0, "outstanding": len(st.outstanding) if st else 0}
 
-    def _after_ingest(self, res: IngestResult) -> None:
+    def _after_ingest(self, res: IngestResult, outbox: list[dict[str, Any]]) -> None:
         for se in res.scored:
             e = se.event
             self._track_collector(e)
@@ -187,17 +305,18 @@ class Service:
                              se.anomaly, int(se.notable), int(e.simulated), e.model_dump_json(), self._seq,
                              res.content_hashes.get(e.event_id)))
             self._seq += 1
-            self.hub.publish({"type": "event", "event": event_view(se)})
+            outbox.append({"type": "event", "event": event_view(se)})
         for inc in {i.id: i for i in res.incidents_changed}.values():
             self.workflow.ensure(inc.id)
+            if inc.id in res.incidents_created:
+                self._anchor(inc)
             created = inc.id in res.incidents_created
-            self.hub.publish({"type": "incident_created" if created else "incident_updated",
-                              "incident": self.incident_summary(inc)})
+            outbox.append({"type": "incident_created" if created else "incident_updated",
+                           "incident": self.incident_summary(inc)})
             prev = self._notified.get(inc.id)
             if prev is None or LEVELS.index(inc.severity) > LEVELS.index(prev):
                 self._notified[inc.id] = inc.severity
-                if self.notify_queue is not None:
-                    self.notify_queue.put_nowait((inc.id, "created" if prev is None else f"severity raised to {inc.severity}"))
+                outbox.append({"__notify__": (inc.id, "created" if prev is None else f"severity raised to {inc.severity}")})
 
     async def notification_worker(self) -> None:
         self.notify_queue = asyncio.Queue()
@@ -283,7 +402,8 @@ class Service:
         return sorted(out, key=lambda a: a["agent_id"])
 
     def events(self, agent: str | None, category: str | None, min_severity: str | None, notable: bool | None,
-               q: str | None, limit: int, before: float | None) -> list[dict[str, Any]]:
+               q: str | None, limit: int, before: float | None, before_seq: int | None = None,
+               after: float | None = None) -> list[dict[str, Any]]:
         where, args = [], []
         if agent:
             where.append("agent_id=?"); args.append(agent)
@@ -296,12 +416,21 @@ class Service:
             where.append("notable=?"); args.append(int(notable))
         if q:
             where.append("body LIKE ?"); args.append(f"%{q}%")
-        if before:
+        if before is not None and before_seq is not None:
+            where.append("(ts < ? OR (ts = ? AND ingest_seq < ?))"); args += [before, before, before_seq]
+        elif before is not None:
             where.append("ts < ?"); args.append(before)
-        sql = "SELECT event_id FROM events" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY ts DESC LIMIT ?"
-        ids = [r["event_id"] for r in self.db.all(sql, (*args, limit))]
+        if after is not None:
+            where.append("ts >= ?"); args.append(after)
+        sql = ("SELECT event_id, ingest_seq FROM events" + (" WHERE " + " AND ".join(where) if where else "")
+               + " ORDER BY ts DESC, ingest_seq DESC LIMIT ?")
+        rows = self.db.all(sql, (*args, limit))
+        ids = [r["event_id"] for r in rows]
+        seqs = {r["event_id"]: r["ingest_seq"] for r in rows}
         eng = self.pipeline.engine.events
-        return [event_view(eng[i]) | {"incident_id": self.pipeline._event_incident.get(i)} for i in ids if i in eng]
+        return [event_view(eng[i]) | {"incident_id": self.pipeline._event_incident.get(i), "ingest_seq": seqs.get(i),
+                                      "ts": eng[i].ts}
+                for i in ids if i in eng]
 
     def overview(self) -> dict[str, Any]:
         incs = self.incidents()
