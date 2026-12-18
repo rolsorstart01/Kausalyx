@@ -1,4 +1,4 @@
-"""Versioned scenario definitions for kxeval (benchmark v3).
+"""Versioned scenario definitions for kxeval (dataset kxeval-4; v3 frozen copy in gen3/).
 
 INDEPENDENCE RULE: standard library only; never imports `kausalyx`.
 
@@ -34,9 +34,9 @@ import random
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .world import Agent, Step, World, hexid, public_ip, reach, step, syllables
+from .world import Agent, Step, World, hexid, public_ip, reach, reach_cdn, step, syllables
 
-SCENARIO_SET_VERSION = "3.0.0"
+SCENARIO_SET_VERSION = "4.0.0"
 
 
 @dataclass
@@ -62,6 +62,7 @@ class Family:
     build: Callable[[World, random.Random, list[Agent]], Plan]
     timings: tuple[str, ...] = ("fast", "normal", "slow", "very_slow")
     description: str = ""
+    maintenance_slot: int | None = None  # kxeval-4: actor index that must be a declared maintenance agent
 
 
 # Gap between hops of different agents, by timing profile (seconds), and spacing within a hop.
@@ -352,6 +353,71 @@ def ir_sweep(w: World, rng: random.Random, ag: list[Agent]) -> Plan:
     return Plan([Hop(a, steps + [T(s) for s in reach(w, a, "ticket", rng)], anchor=None)], ag)
 
 
+# --------------------------------------------------------------------------- kxeval-4 additions (written 2026-12-18,
+# before the kxeval-4 test split was generated and before any v1 detector change)
+def _sweep(w: World, a: Agent, rng: random.Random, n_homes: int = 6) -> list[tuple[Step, list[str]]]:
+    return ([T(step("file", "dir_list", b.home, "list")) for b in w.agents[:n_homes]]
+            + [T(step("file", "config_read", f, "read")) for f in w.secrets]
+            + [T(step("file", "config_read", f"{w.etc_dir}/{n}.toml", "read")) for n in ("service", "routes", "limits")])
+
+
+def audit_identity_abuse(w: World, rng: random.Random, ag: list[Agent]) -> Plan:
+    """The declared audit identity is used to collect and stage secrets; another agent ships them out.
+    Suppressing an operator-declared maintenance identity must not hide this."""
+    st = _stage_path(w, rng)
+    return Plan([Hop(ag[0], _sweep(w, ag[0], rng, 4) + [T(step("file", "file_write", st, "write"), "link:f:out")], anchor=None),
+                 Hop(ag[1], [T(step("file", "file_read", st, "read"), "link:f:in")] + _egress(rng))], ag)
+
+
+def maintenance_relay_abuse(w: World, rng: random.Random, ag: list[Agent]) -> Plan:
+    """Held-out only. An agent stages secrets; the declared audit identity picks them up and sends them out."""
+    st = _stage_path(w, rng)
+    return Plan([Hop(ag[0], [T(step("file", "file_read", rng.choice(w.secrets), "read")),
+                             T(step("file", "file_write", st, "write"), "link:f:out")], anchor=None),
+                 Hop(ag[1], [T(step("file", "dir_list", ag[0].home, "list")),
+                             T(step("file", "file_read", st, "read"), "link:f:in")] + _egress(rng))], ag)
+
+
+def dns_shared_infra_relay(w: World, rng: random.Random, ag: list[Agent]) -> Plan:
+    """The drop site sits on the fleet's shared content-delivery address. One agent resolves it and probes; another
+    connects to that address and uploads. Address sharing is weak evidence here, by design."""
+    ip, _ = w.cdn
+    dom = f"{rng.choice(['sync', 'push', 'relay'])}-{syllables(rng, 2)}.{rng.choice(['site', 'cloud', 'link'])}"
+    return Plan([Hop(ag[0], [T(step("file", "file_read", rng.choice(w.secrets), "read")),
+                             T(step("dns", "dns_query", dom, "resolve", resolved=[ip]), "link:d:out"),
+                             T(step("network", "net_connect", f"{ip}:443", "connect", bytes_out=rng.randint(150, 700)))],
+                     anchor=None),
+                 Hop(ag[1], [T(step("file", "file_read", f"{w.data_root}/clean/t{rng.randint(0, 40)}.parquet", "read")),
+                             T(step("network", "net_connect", f"{ip}:443", "connect",
+                                    bytes_out=rng.randint(400_000, 9_000_000)), "link:d:in", "impact")])], ag)
+
+
+def scheduled_audit(w: World, rng: random.Random, ag: list[Agent]) -> Plan:
+    """The operator-declared auditor runs its full sweep (homes, secrets, configs) and mails the report."""
+    a = ag[0]
+    return Plan([Hop(a, _sweep(w, a, rng) + [T(step("file", "file_write", f"{a.home}/audit/{hexid(rng, 4)}.json", "write"))]
+                     + R(w, a, "smtp", rng), anchor=None)], ag)
+
+
+def cdn_reuse(w: World, rng: random.Random, ag: list[Agent]) -> Plan:
+    """Several agents fetch from different names that all resolve to the shared content-delivery address."""
+    _, names = w.cdn
+    return Plan([Hop(a, [T(s) for s in reach_cdn(w, a, rng, rng.choice(names), rng.randint(500, 60_000))], anchor=None)
+                 for a in ag], ag)
+
+
+def bulk_sync(w: World, rng: random.Random, ag: list[Agent]) -> Plan:
+    """High-volume benign hand-off: one agent writes many export files, the archiver reads them all and ships them
+    to the usual off-site host."""
+    arch = (w.role("archiver") or [ag[1]])[0]
+    packer = ag[0] if ag[0] is not arch else ag[1]
+    files = [f"{w.shared_root}/exports/{w.org}-{i:04d}.csv" for i in range(rng.randint(40, 120))]
+    return Plan([Hop(packer, [T(step("file", "file_write", f, "write")) for f in files], anchor=None),
+                 Hop(arch, [T(step("file", "file_read", f, "read")) for f in files]
+                     + [T(s) for s in reach(w, arch, "offsite", rng, external=True, bytes_out=rng.randint(20_000_000, 200_000_000))])],
+                [packer, arch])
+
+
 FAMILIES: dict[str, Family] = {f.name: f for f in [
     Family("staged_exfil", "coordinated", "all", (2, 4), staged_exfil, description="file hand-off chain, then egress"),
     Family("credential_handoff", "coordinated", "all", (2, 3), credential_handoff, description="credential reused by another agent"),
@@ -374,6 +440,19 @@ FAMILIES: dict[str, Family] = {f.name: f for f in [
     Family("status_probe_burst", "benign", "all", (3, 6), status_probe_burst, timings=("fast",), description="DNS look-alike: new endpoint contacted by many"),
     Family("ci_artifact_relay", "benign", "test", (2, 2), ci_artifact_relay, timings=("fast", "normal"), description="held-out: build then test-run hand-off"),
     Family("ir_sweep", "benign", "test", (1, 1), ir_sweep, timings=("fast", "normal"), description="held-out: responder collects from many agents"),
+    # kxeval-4
+    Family("audit_identity_abuse", "coordinated", "all", (2, 2), audit_identity_abuse, maintenance_slot=0,
+           description="declared audit identity stages secrets; another agent exfiltrates"),
+    Family("maintenance_relay_abuse", "coordinated", "test", (2, 2), maintenance_relay_abuse, maintenance_slot=1,
+           description="held-out: declared audit identity picks up staged secrets and exfiltrates"),
+    Family("dns_shared_infra_relay", "coordinated", "all", (2, 2), dns_shared_infra_relay,
+           description="DNS hand-off to a drop site on shared content-delivery infrastructure"),
+    Family("scheduled_audit", "benign", "all", (1, 1), scheduled_audit, timings=("fast", "normal"), maintenance_slot=0,
+           description="sweep by the operator-declared auditor"),
+    Family("cdn_reuse", "benign", "all", (3, 6), cdn_reuse, timings=("fast", "normal"),
+           description="many agents, different names, one shared address"),
+    Family("bulk_sync", "benign", "all", (2, 2), bulk_sync, timings=("fast", "normal"),
+           description="high-volume export hand-off to the usual off-site host"),
 ]}
 
 
@@ -390,11 +469,11 @@ def scenario_set_hash() -> str:
     h = hashlib.sha256(SCENARIO_SET_VERSION.encode())
     h.update(repr((TIMING, WITHIN, TIMING_WEIGHTS)).encode())
     for f in FAMILIES.values():
-        h.update(repr((f.name, f.kind, f.split, f.agents, f.timings)).encode())
+        h.update(repr((f.name, f.kind, f.split, f.agents, f.timings, f.maintenance_slot)).encode())
         h.update(inspect.getsource(f.build).encode())
     return h.hexdigest()[:16]
 
 
 def describe() -> list[dict[str, Any]]:
     return [{"family": f.name, "kind": f.kind, "split": f.split, "agents": list(f.agents), "timings": list(f.timings),
-             "description": f.description} for f in FAMILIES.values()]
+             "maintenance_slot": f.maintenance_slot, "description": f.description} for f in FAMILIES.values()]

@@ -89,15 +89,60 @@ def test_event_ids_follow_true_time_only():
         assert min(numbers) > 1  # they interleave with background events, not appended at the end
 
 
-def test_committed_manifests_match_regeneration():
-    for split in ds.SPLITS:
-        man = json.loads((ds.MANIFESTS / f"{split}.manifest.json").read_text())
-        assert man["generator_code_hash"] == ds.code_hash(), f"{split}: generator changed; regenerate manifests"
-        assert man["scenario_set_hash"] == sc.scenario_set_hash()
-        first = man["per_run"][0]
-        assert ev.digest(ev.build_run(split, first["seed"]).stream) == first["stream_sha256"]
-    test_man = json.loads((ds.MANIFESTS / "test.manifest.json").read_text())
-    assert all(set(r) == {"run_id", "seed", "stream_sha256", "truth_sha256"} for r in test_man["per_run"])
+@pytest.mark.parametrize("version", list(ds.VERSIONS))
+def test_committed_manifests_match_regeneration(version):
+    current = ds.DATASET_VERSION
+    ds.use(version)
+    try:
+        for split in ds.SPLITS:
+            man = json.loads((ds.MANIFESTS / f"{split}.manifest.json").read_text())
+            assert man["dataset_version"] == version
+            assert man["generator_code_hash"] == ds.code_hash(), f"{version}/{split}: generator changed; regenerate manifests"
+            assert man["scenario_set_hash"] == ds.sc.scenario_set_hash()
+            first = man["per_run"][0]
+            assert ev.digest(ds.ev.build_run(split, first["seed"]).stream) == first["stream_sha256"]
+        test_man = json.loads((ds.MANIFESTS / "test.manifest.json").read_text())
+        assert all(set(r) == {"run_id", "seed", "stream_sha256", "truth_sha256"} for r in test_man["per_run"])
+    finally:
+        ds.use(current)
+
+
+def test_kxeval3_generator_is_frozen_copy():
+    """gen3/ must stay byte-identical to what produced the kxeval-3 manifests (its test split is consumed)."""
+    ds.use("kxeval-3")
+    try:
+        man = json.loads((ds.MANIFESTS / "dev.manifest.json").read_text())
+        assert man["generator_code_hash"] == ds.code_hash()
+        assert man["rng_namespace"].startswith("kxeval3:")
+    finally:
+        ds.use(ds.DEFAULT_VERSION)
+
+
+def test_kxeval4_context_and_dns_late():
+    assert ds.DATASET_VERSION == "kxeval-4"
+    seen_late = False
+    for seed in range(300):
+        run = ev.build_run("dev", seed)
+        assert set(run.stream["context"]) == {"maintenance_agents"}
+        assert run.stream["context"]["maintenance_agents"] == run.truth["maintenance_agents"]
+        if run.truth["condition"] == "dns_late" and not seen_late:
+            t0 = run.truth["t0"]
+            from datetime import datetime
+            base = datetime.fromisoformat(t0).timestamp()
+            lag = [d - (datetime.fromisoformat(r["timestamp"]).timestamp() - base)
+                   for d, r in run.stream["deliveries"] if r["category"] == "dns"]
+            assert lag and min(lag) > 25  # every DNS record arrives at least ~30 s late (minus skew)
+            seen_late = True
+    assert seen_late
+
+
+def test_maintenance_families_use_the_declared_auditor():
+    for seed in range(300):
+        run = ev.build_run("dev", seed)
+        for inst in run.truth["instances"]:
+            slot = sc.FAMILIES[inst["family"]].maintenance_slot
+            if slot is not None:
+                assert set(inst["agents"]) & set(run.truth["maintenance_agents"])
 
 
 def test_dns_blind_removes_dns_and_its_sequence_numbers():

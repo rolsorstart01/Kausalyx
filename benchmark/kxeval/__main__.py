@@ -1,5 +1,7 @@
 """kxeval command line. Run from the benchmark/ directory.
 
+  python -m kxeval [--dataset kxeval-4|kxeval-3] COMMAND ...   (default kxeval-4)
+
   python -m kxeval describe                         # list scenario families, splits, conditions
   python -m kxeval generate dev|val|test|all        # write datasets to benchmark/data/kxeval-3 (+ manifests)
   python -m kxeval verify [dev|val|test|all]        # regenerate and compare with the committed manifests
@@ -19,9 +21,7 @@ import sys
 from pathlib import Path
 
 from . import datasets as ds
-from . import events as ev
 from . import report
-from . import scenarios as sc
 from . import score as scoring
 
 
@@ -31,6 +31,7 @@ def _splits(arg: str) -> list[str]:
 
 def cmd_score(pred_path: Path) -> Path:
     pred = json.loads(pred_path.read_text())
+    ds.use(pred.get("dataset", {}).get("dataset_version", ds.DATASET_VERSION))
     truths = {rid: ds.load_truth(pred["split"], rid) for rid in pred["runs"]}
     m = scoring.score(pred, truths)
     base = str(pred_path).removesuffix(".predictions.json")
@@ -50,6 +51,8 @@ def strip_timing(p: dict) -> dict:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="kxeval", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dataset", default=None, choices=list(ds.VERSIONS),
+                    help=f"dataset version (default {ds.DEFAULT_VERSION}, or KXEVAL_DATASET)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("describe")
     g = sub.add_parser("generate"); g.add_argument("split", choices=[*ds.SPLITS, "all"]); g.add_argument("--limit", type=int)
@@ -73,6 +76,9 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--labels", nargs=2, default=["before", "after"])
     r = sub.add_parser("repro"); r.add_argument("a", type=Path); r.add_argument("b", type=Path)
     a = ap.parse_args(argv)
+    if a.dataset:
+        ds.use(a.dataset)
+    ev, sc = ds.ev, ds.sc
 
     if a.cmd == "describe":
         print(json.dumps({"scenario_set_version": sc.SCENARIO_SET_VERSION, "scenario_set_hash": sc.scenario_set_hash(),

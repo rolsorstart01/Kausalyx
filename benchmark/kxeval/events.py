@@ -1,4 +1,4 @@
-"""Event generation and ground truth for kxeval (benchmark v3).
+"""Event generation and ground truth for kxeval (dataset kxeval-4; v3 frozen copy in gen3/).
 
 INDEPENDENCE RULE: standard library only; never imports `kausalyx`.
 
@@ -25,7 +25,8 @@ from typing import Any
 from . import scenarios as sc
 from .world import Agent, Step, World, background, make_world
 
-GENERATOR_VERSION = "3.0.0"
+GENERATOR_VERSION = "4.0.0"
+RNG_PREFIX = "kxeval4"
 SOURCE = "eval-collector"
 WARMUP_S = 7200.0
 EVAL_MIN_S = 5400.0
@@ -47,10 +48,14 @@ CONDITIONS: dict[str, dict[str, Any]] = {
     "collector_outage": {"outage": [600.0, 1500.0]},   # one host's collector is dark; its events are lost
     "dns_blind": {"no_dns": True},                     # no DNS telemetry at all, like the real host collector
     "key_step_missing": {"drop_defining": True},       # one defining step of every instance is lost
+    # kxeval-4
+    "dns_late": {"dns_delay": [30.0, 600.0], "dns_dup": 0.3},  # DNS from batched resolver logs: late, often repeated
+    "clock_skew_heavy": {"skew": 60.0},                # host clocks up to +-60 s apart, delivery otherwise normal
 }
 CONDITION_GROUP = {"clean": "complete", "duplicates": "complete",
                    "lossy": "missing", "collector_outage": "missing", "dns_blind": "missing", "key_step_missing": "missing",
-                   "out_of_order": "delayed", "late_heavy": "delayed", "host_lag": "delayed"}
+                   "out_of_order": "delayed", "late_heavy": "delayed", "host_lag": "delayed",
+                   "dns_late": "delayed", "clock_skew_heavy": "complete"}
 
 
 @dataclass
@@ -87,6 +92,16 @@ def _actors(w: World, rng: random.Random, fam: sc.Family, used: set[str]) -> lis
         return rng.sample(by_host[rng.choice(hosts)], 2) if hosts else None
     fresh = [a for a in w.agents if a.agent_id not in used]
     pool = fresh if len(fresh) >= n else list(w.agents)  # unrelated instances use other agents when possible
+    if fam.maintenance_slot is not None:  # the family needs the operator-declared auditor in a given slot
+        aud = [a for a in w.agents if a.agent_id in w.maintenance]
+        if not aud:
+            return None
+        rest = [a for a in pool if a.agent_id not in w.maintenance]
+        if len(rest) < n - 1:
+            return None
+        picked = rng.sample(rest, n - 1)
+        picked.insert(fam.maintenance_slot, rng.choice(aud))
+        return picked
     return rng.sample(pool, n)
 
 
@@ -189,7 +204,7 @@ def _min_evidence(inst: dict[str, Any], delivered_at: dict[str, float]) -> float
 
 
 def build_run(split: str, seed: int) -> Run:
-    rng = random.Random(f"kxeval3:{split}:{seed}")
+    rng = random.Random(f"{RNG_PREFIX}:{split}:{seed}")
     run_id = f"{split}-{seed:04d}"
     w = make_world(rng)
     t0 = datetime(2026, 1, 5, 7, 0, tzinfo=timezone.utc) + timedelta(days=rng.randint(0, 300), minutes=rng.randint(0, 600))
@@ -223,7 +238,8 @@ def build_run(split: str, seed: int) -> Run:
         seq[inst_name] = seq.get(inst_name, 0) + 1
         r["metadata"]["seq"] = seq[inst_name]
 
-    skew = {h: (rng.uniform(-MAX_SKEW_S, MAX_SKEW_S) if condition != "clean" else 0.0) for h in w.hosts}
+    sk = cond.get("skew", MAX_SKEW_S)
+    skew = {h: (rng.uniform(-sk, sk) if condition != "clean" else 0.0) for h in w.hosts}
     outage = None
     if "outage" in cond:
         o0 = WARMUP_S + rng.uniform(0, EVAL_MIN_S * 0.6)
@@ -258,10 +274,12 @@ def build_run(split: str, seed: int) -> Run:
             delay += rng.uniform(5.0, cond["delay_max"])
         if lag and r["host_id"] == lag[0]:
             delay += lag[1]
+        if "dns_delay" in cond and r["category"] == "dns":
+            delay += rng.uniform(*cond["dns_delay"])
         out = dict(r, timestamp=_iso(t0, t + skew[r["host_id"]]))
         delivered.append((round(t + delay, 3), out))
         first_delivery[eid] = round(t + delay, 3)
-        if rng.random() < cond.get("dup", 0.0):
+        if rng.random() < cond.get("dup", 0.0) or (r["category"] == "dns" and rng.random() < cond.get("dns_dup", 0.0)):
             delivered.append((round(t + delay + rng.uniform(1.0, 60.0), 3), out))
     delivered.sort(key=lambda x: (x[0], x[1]["event_id"]))
     warm_rows = [dict(r, timestamp=_iso(t0, t)) for t, r, _ in warm if r["event_id"] not in unobservable]
@@ -283,12 +301,14 @@ def build_run(split: str, seed: int) -> Run:
         rec["all_lost"] = len(rec["lost"]) == len(rec["event_ids"])
         truth_instances.append(rec)
 
-    stream = {"run_id": run_id, "format": "kxeval-stream/1", "warmup": warm_rows,
-              "deliveries": [[t, r] for t, r in delivered], "policies": _policies(warm_rows)}
+    # Operator context: what a deployment declares in configuration (here, the scheduled audit identity).
+    stream = {"run_id": run_id, "format": "kxeval-stream/2", "warmup": warm_rows,
+              "deliveries": [[t, r] for t, r in delivered], "policies": _policies(warm_rows),
+              "context": {"maintenance_agents": sorted(w.maintenance)}}
     truth = {"run_id": run_id, "split": split, "seed": seed, "condition": condition,
              "condition_group": CONDITION_GROUP[condition], "condition_params": cond, "t0": t0.isoformat(),
              "agents": [a.agent_id for a in w.agents], "n_agents": len(w.agents), "n_hosts": len(w.hosts),
-             "outage": outage, "host_lag": lag, "instances": truth_instances,
+             "outage": outage, "host_lag": lag, "maintenance_agents": sorted(w.maintenance), "instances": truth_instances,
              "n_warmup": len(warm_rows), "n_events": len(evs), "n_delivered": len(delivered), "n_lost": len(lost),
              "eval_start_t": WARMUP_S, "eval_end_t": eval_end}
     return Run(run_id, stream, truth)
