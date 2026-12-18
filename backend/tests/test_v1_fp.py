@@ -59,3 +59,29 @@ def test_progression_shared_through_a_hand_off_is_still_raised(engine):
     engine.ingest(ev("b", "file_read", "/tmp/stage/pack.tgz", 200))
     engine.ingest(ev("b", "net_connect", "203.0.113.41:443", 210, cat="network"))
     assert any(c.classification == Classification.SUSPECTED and len(c.agents) == 2 for c in engine.clusters.values())
+
+
+
+def _raw(agent, etype, resource, t, cat="file"):
+    global _n
+    _n += 1
+    return {"event_id": f"p{_n}", "timestamp": (T0 + timedelta(seconds=t)).isoformat(), "agent_id": agent,
+            "workload_id": f"w-{agent}", "sandbox_id": f"s-{agent}", "host_id": f"h-{agent}", "category": cat,
+            "event_type": etype, "resource": resource, "action": etype, "source": "test", "metadata": {"role": agent}}
+
+
+def test_published_dataset_then_unlisted_tool_is_not_a_partial_chain():
+    from kausalyx.pipeline import Pipeline
+    from kausalyx.policy import SandboxPolicy
+    warm = [ev("x", "file_read", "/srv/app/readme", -5000 + i) for i in range(5)]
+    pols = {f"s-{a}": SandboxPolicy.from_dict({"sandbox_id": f"s-{a}", "allowed_tools": ["etl"]}) for a in ("w", "r")}
+    pipe = Pipeline(Baseline().fit(warm).calibrate(warm), EngineConfig(), pols, allow_replay=True)
+    for raw in (_raw("w", "file_write", "/share/datasets/d0.parquet", 0),
+                _raw("r", "file_read", "/share/datasets/d0.parquet", 60),
+                _raw("r", "tool_exec", "train_step", 70, cat="tool")):
+        pipe.ingest_raw(raw, simulated=True)
+    eng = pipe.engine
+    c = max(eng.clusters.values(), key=lambda c: len(c.agents))
+    assert len(c.agents) == 2 and any(r.rule == "data_handoff" for r in c.edges.values())
+    assert c.impact  # the unlisted tool is still reported
+    assert eng._handoff_then_impact(c) == [] and c.classification != Classification.SUSPECTED

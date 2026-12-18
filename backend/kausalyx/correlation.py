@@ -748,7 +748,10 @@ class CorrelationEngine:
 
     def _handoff_then_impact(self, c: Cluster) -> list[str]:
         """Observed cross-agent identity links followed by an impact on the receiving agent, at or after it."""
+        # v1: a tool outside the sandbox allow-list is a boundary note, not a consequence, for the partial-chain
+        # path: readers of a published dataset that then run an unlisted training tool are not a hand-off chain.
         impact_ids = {i.split(":", 1)[0] for i in c.impact}
+        impact_ids = {i for i in impact_ids if not self._tool_boundary_only(i)}
         # Per agent, its two latest impacts (ts, event id): enough to answer "is there an impact by the
         # receiver, other than the receiving event itself, at or after it" without scanning all impacts.
         latest: dict[str, list[tuple[float, str]]] = {}
@@ -839,6 +842,13 @@ class CorrelationEngine:
                        f"outside its baseline owners ({', '.join(sorted(owners))})")
         self._edge_impact_memo[r.id] = res
         return res
+
+    def _tool_boundary_only(self, event_id: str) -> bool:
+        se = self.events.get(event_id)
+        if se is None or se.event.category != Category.TOOL:
+            return False
+        kinds = {f.kind for f in se.findings}
+        return kinds == {"sandbox_boundary"}
 
     def _reports_gap(self, m: ScoredEvent) -> bool:
         key = m.event.event_id
