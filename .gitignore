@@ -28,3 +28,6 @@ Thumbs.db
 graphify-out/
 *.pem
 *.key
+
+# kxeval datasets are regenerated from seeds; only manifests are committed
+benchmark/data/
