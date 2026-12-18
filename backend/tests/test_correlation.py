@@ -212,3 +212,16 @@ def test_stage_profiler_is_off_by_default_and_behaviour_neutral():
            {i: sorted(s.event_ids) for i, s in prof.incidents.items()}
     assert plain.incidents
     assert {"normalise", "score", "relate"} <= set(prof.timings) and all(v >= 0 for v in prof.timings.values())
+
+
+def test_late_event_is_related_within_its_own_time_window(engine):
+    """v0.2: a late arrival is related to partners near its *own* timestamp, not near the newest event seen.
+
+    Before the fix the DNS answer below was outside `latest_ts - window_s` when its connection arrived
+    late, so the dns_resolution link was never formed.
+    """
+    engine.ingest(ev("a", "dns_query", "drop.example.net", 0, cat="dns", resolved=["198.51.100.7"]))
+    for i in range(1, 30):  # time moves on: 1,450 s of activity from another agent
+        engine.ingest(ev("other", "file_read", f"/home/other/n{i % 3}.md", 50 * i))
+    _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.7:443", 30, cat="network", bytes_out=5000))
+    assert any(r.rule == "dns_resolution" for r in rels)

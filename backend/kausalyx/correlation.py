@@ -50,6 +50,7 @@ class EngineConfig:
     # which the rarity factor already handles. Inferred and co-access rules keep window_s/tau_s.
     identity_window_s: float = 14400.0
     identity_tau_s: float = 3600.0
+    late_tolerance_s: float = 1800.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "EngineConfig":
@@ -289,16 +290,18 @@ class CorrelationEngine:
         while self.window and self.events[self.window[0]].event.ts < horizon:
             self.window.popleft()
 
-    def _candidates(self, index: dict[str, list[str]], key: str, window: float | None = None) -> list[ScoredEvent]:
+    def _candidates(self, index, key, window=None, ref_ts=None):
         if not key:
             return []
-        horizon = self.latest_ts - (window or self.cfg.window_s)
+        w = window or self.cfg.window_s
         ids = index.get(key)
         if not ids:
             return []
-        live = [i for i in ids if self.events[i].event.ts >= horizon]
+        keep_from = self.latest_ts - w - self.cfg.late_tolerance_s
+        live = [i for i in ids if self.events[i].event.ts >= keep_from]
         index[key] = live
-        return [self.events[i] for i in live]
+        horizon = (self.latest_ts if ref_ts is None else ref_ts) - w
+        return [self.events[i] for i in live if self.events[i].event.ts >= horizon]
 
     def _index(self, se: ScoredEvent) -> None:
         e = se.event
@@ -344,7 +347,7 @@ class CorrelationEngine:
         cfg = self.cfg
         rkey = resource_key(e) if e.resource else ""
         # 1. same object: handoff, permission-enables, or rare shared access
-        for a in self._candidates(self.idx_resource, rkey, cfg.identity_window_s):
+        for a in self._candidates(self.idx_resource, rkey, cfg.identity_window_s, e.ts):
             ae = a.event
             if ae.agent_id == e.agent_id or not (a.notable or b.notable):
                 continue
@@ -374,7 +377,7 @@ class CorrelationEngine:
                                detail=f"{ae.agent_id} and {e.agent_id} both accessed rarely-shared {e.resource}"))
         # 1b. different objects in the same location that neither role normally uses (inferred)
         if b.notable and b.novel and e.resource:
-            for a in self._candidates(self.idx_family, resource_family(e)):
+            for a in self._candidates(self.idx_family, resource_family(e), ref_ts=e.ts):
                 ae = a.event
                 if ae.agent_id == e.agent_id or resource_key(ae) == rkey:
                     continue
@@ -384,7 +387,7 @@ class CorrelationEngine:
                                       "a location neither role uses in the baseline"))
         # 2. credential reuse across agents
         cred = str(e.metadata.get("credential_id", "") or "")
-        for a in self._candidates(self.idx_credential, cred, cfg.identity_window_s):
+        for a in self._candidates(self.idx_credential, cred, cfg.identity_window_s, e.ts):
             if a.event.agent_id != e.agent_id:
                 # A deployment identity both roles already use in the baseline is weak evidence.
                 routine = self.baseline.credential_shared_normally(cred, role_of(a.event), role_of(e))
@@ -395,7 +398,7 @@ class CorrelationEngine:
         # 3. DNS answer followed by a connection to that address
         if e.category == Category.NETWORK:
             ip = e.resource.split(":")[0]
-            for a in self._candidates(self.idx_ip_from_dns, ip):
+            for a in self._candidates(self.idx_ip_from_dns, ip, ref_ts=e.ts):
                 same = a.event.agent_id == e.agent_id
                 keep(self._rel(a, b, "dns_resolution", 0.45 if same else 0.6, "observed", cfg.tau_s, ip=ip,
                                domain=a.event.resource,
@@ -404,9 +407,9 @@ class CorrelationEngine:
         ppid = e.metadata.get("ppid")
         pid = e.metadata.get("pid")
         iw = cfg.identity_window_s
-        pairs = [(a, b) for a in self._candidates(self.idx_pid, f"{e.host_id}:{ppid}", iw)] if ppid is not None else []
+        pairs = [(a, b) for a in self._candidates(self.idx_pid, f"{e.host_id}:{ppid}", iw, e.ts)] if ppid is not None else []
         if pid is not None:
-            pairs += [(b, c) for c in self._candidates(self.idx_ppid, f"{e.host_id}:{pid}", iw)]
+            pairs += [(b, c) for c in self._candidates(self.idx_ppid, f"{e.host_id}:{pid}", iw, e.ts)]
         for parent, child in pairs:
             pe, ce = parent.event, child.event
             if pe.sandbox_id != ce.sandbox_id or pe.agent_id != ce.agent_id:
@@ -416,7 +419,7 @@ class CorrelationEngine:
                                       f"from {pe.sandbox_id}"))
         # 5. same agent's notable steps form its own chain
         if b.notable:
-            prev = [x for x in self._candidates(self.idx_agent, e.agent_id) if x.notable]
+            prev = [x for x in self._candidates(self.idx_agent, e.agent_id, ref_ts=e.ts) if x.notable]
             if prev:
                 a = prev[-1]
                 keep(self._rel(a, b, "followed", 0.5, "observed", 300.0,
@@ -429,7 +432,7 @@ class CorrelationEngine:
                     continue
                 theirs = _bigrams(tuple(toks))
                 sim = len(mine & theirs) / max(1, len(mine | theirs))
-                last = [x for x in self._candidates(self.idx_agent, agent) if x.notable]
+                last = [x for x in self._candidates(self.idx_agent, agent, ref_ts=e.ts) if x.notable]
                 if sim >= 0.5 and last:
                     keep(self._rel(last[-1], b, "sequence_similarity", 0.45 * sim, "inferred", cfg.tau_s,
                                    similarity=round(sim, 3),
