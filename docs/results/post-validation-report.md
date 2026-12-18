@@ -83,6 +83,31 @@ Definitions: a positive run is a coordinated family (two or more agents in one c
 | dataset_refresh ✱ | **0.62 (8/13)** | 0.46 |
 | audit_sweep | **0.50 (5/10)** | 0.40 |
 
+## Reproduction
+
+All commands from the repository root, Python 3.11, no extra dependencies.
+
+```powershell
+cd backend; python -m pytest -q tests                         # 65 tests
+cd ..\frontend; npm ci; npm run build                         # UI type-check and build
+cd ..\benchmark
+python -m kxbench.harness dev2                                 # development split: run as often as needed
+$env:KX_BENCH_DETECTOR="frozen"; python -m kxbench.harness dev2; Remove-Item Env:KX_BENCH_DETECTOR
+python -m kxbench.analyst_eval dev2 --model llama3.2:latest --limit 12   # needs Ollama
+```
+
+Every harness run writes `benchmark/results/<split>-<detector hash>.json` and appends a row to `ledger.jsonl`. The generator is deterministic per seed, and each record stores the SHA-256 of its event stream, so a re-run can be checked byte for byte. final2 must not be re-run for tuning (protocol v2); its two runs are already recorded.
+
+**Latency distribution on final2** (improved detector, 118 detected runs): median 270.6 s, p90 1245 s, **p95 2284 s**. The tail is the slow and very slow relay families, whose attack spans run 20–40 minutes by design: the incident is raised when the impact step arrives, so detection time follows chain length. Event-time median 234.9 s; first cross-agent link median 212.9 s. Processing cost is about 0.3 ms per event (p50), so the delay is waiting for evidence, not computation.
+
+## Configuration and migration changes
+
+- **New:** `KX_MODE` (`secure` default, or `dev`). In secure mode `KX_JWT_SECRET` (32+ characters) is required and `KX_REQUIRE_SIGNATURES` defaults to on.
+- **Changed default:** `KX_REQUIRE_SIGNATURES` is now unset in `.env.example` (follows the mode) instead of `0`. **Upgrade impact:** a deployment that ingested live events from collectors without keys must either add keys to `KX_COLLECTOR_KEYS` or set `KX_MODE=dev` knowingly. The built-in demo is unaffected (simulated events run inside the server).
+- No database schema migration, no new dependencies, no API field removed or renamed (new response fields are additive).
+
+**Clean-deployment check (2026-12-18):** with an empty environment the server refuses to start ("KX_JWT_SECRET is required in secure mode"). With only `KX_JWT_SECRET` set it starts with `mode=secure`, `require_signatures=True`, `/api/health` reports `"mode":"secure"`, it warns that live ingest will be rejected until collector keys are configured, and an unsigned ingest request is refused. Docker Compose refuses to start without `KX_JWT_SECRET` (section 10).
+
 ## 5. Comparison with the frozen baseline
 
 On the same fresh data, the improved detector finds 32 more chains and raises 36 fewer false incidents. The gains are concentrated where the work aimed: slow and very slow chains, partial chains, and staged rollouts.
