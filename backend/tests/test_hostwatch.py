@@ -15,6 +15,7 @@ import socket, subprocess, sys, time
 time.sleep(1.5)
 subprocess.run([sys.executable, "-c", "import time; time.sleep(2.5)"])
 open(sys.argv[1] + "/report.txt", "w").write("x")
+held = open(sys.argv[1] + "/report.txt"); time.sleep(1.0); held.close()
 s = socket.create_connection(("127.0.0.1", int(sys.argv[2]))); time.sleep(2.5); s.close()
 """
 
@@ -51,6 +52,8 @@ def test_hostwatch_observes_real_agent_activity(tmp_path, sink):
     assert ("kxagent", "process_start") in kinds          # the grandchild, attributed through ancestry
     assert ("kxagent", "file_create") in kinds
     assert ("kxagent", "net_connect") in kinds
+    # the read handle is seen while held; mode is only known on Linux
+    assert ("kxagent", "file_read") in kinds or ("kxagent", "file_open") in kinds
     assert any(e["event_type"] == "sandbox_config_change" for e in events)
     beat = next(e for e in events if e["event_type"] == "collector_heartbeat")
     assert beat["metadata"]["capabilities"]["dns_query"].startswith("not observed")
@@ -64,3 +67,12 @@ def test_hostwatch_observes_real_agent_activity(tmp_path, sink):
         [r.reason for r in results if r.status != "accepted"]
     assert [e["metadata"]["seq"] for e in events] == list(range(1, len(events) + 1))
     assert set(CAPABILITIES) >= {"process_start", "net_connect", "dns_query", "file_read"}
+
+
+def test_http_emitter_counts_events_it_had_to_drop():
+    from kausalyx.hostwatch import http_emitter
+    emit = http_emitter("http://127.0.0.1:9", "t", batch=10**9)   # nothing listens on port 9
+    for i in range(5003):
+        emit({"event_type": "x", "i": i})
+    emit.flush()
+    assert emit.dropped == 3
