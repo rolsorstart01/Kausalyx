@@ -225,3 +225,29 @@ def test_late_event_is_related_within_its_own_time_window(engine):
         engine.ingest(ev("other", "file_read", f"/home/other/n{i % 3}.md", 50 * i))
     _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.7:443", 30, cat="network", bytes_out=5000))
     assert any(r.rule == "dns_resolution" for r in rels)
+
+
+def test_incremental_edge_aggregates_match_a_full_pass(engine):
+    """v0.2: rescoring folds in only new edges; the result must equal a from-scratch pass, merges included."""
+    import math
+
+    from kausalyx.correlation import _EdgeAgg
+
+    t = 0
+    for i in range(12):  # a growing hand-off web across agents, with merges of separate clusters
+        f = f"/tmp/x/drop{i % 4}"
+        engine.ingest(ev(f"w{i % 3}", "file_write", f, t))
+        engine.ingest(ev(f"r{i % 5}", "file_read", f, t + 15))
+        engine.ingest(ev(f"r{i % 5}", "net_connect", f"198.51.100.{i % 3 + 2}:443", t + 30, cat="network",
+                         bytes_out=90000))
+        t += 40
+    assert engine.clusters
+    for c in engine.clusters.values():
+        agg = engine._edge_aggregates(c)
+        full = _EdgeAgg(c.edges)
+        c.agg = full
+        engine._edge_aggregates(c)
+        assert agg.n == full.n == len(c.edges)
+        assert agg.miss == full.miss and not math.isnan(agg.miss)  # bit-identical noisy-OR product
+        assert agg.cross_ends == full.cross_ends and agg.impacts == full.impacts
+        assert [r.id for r in agg.identity_cross] == [r.id for r in full.identity_cross]
