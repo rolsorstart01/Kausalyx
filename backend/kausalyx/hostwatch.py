@@ -58,6 +58,35 @@ CAPABILITIES = {
 }
 
 
+def _proc_fds(pid: int) -> list[tuple[str, str | None]] | None:
+    """Linux fallback for open files: (path, mode) per descriptor under /proc/<pid>/fd, or None if unreadable."""
+    fd_dir = f"/proc/{pid}/fd"
+    try:
+        fds = os.listdir(fd_dir)
+    except OSError:
+        return None
+    out: list[tuple[str, str | None]] = []
+    for fd in fds:
+        try:
+            path = os.readlink(f"{fd_dir}/{fd}")
+        except OSError:
+            continue
+        if not path.startswith("/") or path.startswith(("/dev/", "/proc/", "/sys/")) or path.endswith(" (deleted)"):
+            continue  # sockets, pipes, anon inodes, devices
+        mode = None
+        try:
+            with open(f"/proc/{pid}/fdinfo/{fd}") as fi:
+                flags = next((int(x.split()[1], 8) for x in fi if x.startswith("flags:")), None)
+            if flags is not None:
+                mode = {os.O_RDONLY: "r", os.O_WRONLY: "w", os.O_RDWR: "r+"}.get(flags & os.O_ACCMODE)
+                if mode == "w" and flags & os.O_APPEND:
+                    mode = "a"
+        except (OSError, ValueError):
+            pass
+        out.append((path, mode))
+    return out
+
+
 class AgentMatcher:
     """`name=pattern`: a process whose name or command line contains pattern is the root of that agent."""
 
@@ -90,6 +119,13 @@ class HostWatch:
         self.hashes = {c: self._hash(c) for c in self.configs}
         self.counts = {"events": 0, "errors": 0, "polls": 0}
         self.lock = threading.Lock()
+        # the collector's own process and its ancestors (a shell, su, a service manager) carry the --agent
+        # patterns on their command lines; without this they would be reported as agent processes
+        self.own: set[int] = {os.getpid()}
+        try:
+            self.own.update(a.pid for a in psutil.Process().parents())
+        except (psutil.Error, OSError):
+            pass
         self._scan(initial=True)
 
     # ------------------------------------------------------------------ emit
@@ -120,7 +156,7 @@ class HostWatch:
     def _scan(self, initial: bool = False) -> None:
         alive: dict[int, psutil.Process] = {p.pid: p for p in psutil.process_iter()}
         for pid, p in alive.items():
-            if pid in self.owner:
+            if pid in self.owner or pid in self.own:
                 continue
             agent = self.matcher.root_agent(p)
             if agent is None:
@@ -151,19 +187,25 @@ class HostWatch:
             if p is None:
                 continue
             try:
-                handles = p.open_files()
+                handles = [(h.path, getattr(h, "mode", None)) for h in p.open_files()]  # mode: Linux only
+            except psutil.AccessDenied:
+                # psutil gives up on the whole process if any one descriptor points at a path this user cannot
+                # stat (seen in the v1 native Linux run: an agent whose stdout went to an unreadable log hid
+                # every read). On Linux, read the descriptors directly and skip only the ones we cannot see.
+                handles = _proc_fds(pid)
+                if handles is None:
+                    continue  # not permitted for this process: stated in CAPABILITIES
             except (psutil.Error, OSError):
-                continue  # not permitted for this process: stated in CAPABILITIES
-            for h in handles:
-                if (pid, h.path) in self.opened:
+                continue
+            for path, mode in handles:
+                if (pid, path) in self.opened:
                     continue
-                self.opened.add((pid, h.path))
-                mode = getattr(h, "mode", None)  # Linux only
+                self.opened.add((pid, path))
                 if mode and mode != "r":
                     continue  # writes are reported by the directory diff
                 kind = "file_read" if mode == "r" else "file_open"
-                self.emit(agent, "file", kind, h.path, "read" if mode == "r" else "open",
-                          f"process {pid} holds {h.path} open" + (" for reading" if mode == "r" else ""),
+                self.emit(agent, "file", kind, path, "read" if mode == "r" else "open",
+                          f"process {pid} holds {path} open" + (" for reading" if mode == "r" else ""),
                           pid=pid, mode=mode or "unknown", attribution="process", observed_via="open_files_poll")
         self.opened = {(pid, path) for pid, path in self.opened if pid in alive}
 

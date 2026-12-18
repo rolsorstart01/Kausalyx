@@ -124,3 +124,26 @@ def test_quiet_host_events_leave_within_max_age(monkeypatch):
     assert old_wait >= 14.0
     assert new_wait <= 2.0
     assert new_posts <= 600 / 2 + 40  # bounded POST rate: at most one per max_age_s plus heartbeats
+
+
+def test_hostwatch_does_not_report_itself_or_its_launcher():
+    """The collector's command line (and its shell / su parent's) carries the --agent pattern. v1 found that
+    hostwatch then reported itself, and its own docker child, as the agent. Its own tree must be excluded."""
+    import os
+    import psutil
+    pattern = " ".join(psutil.Process().cmdline())[-12:]  # a pattern this very process matches
+    hw = HostWatch([f"self={pattern}"], [], [], lambda e: None, key=None, interval=0.2, heartbeat_s=60)
+    assert os.getpid() not in hw.owner
+    assert not any(pid in hw.owner for pid in hw.own)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc fallback is Linux only")
+def test_proc_fd_fallback_reports_read_mode(tmp_path):
+    import os
+    from kausalyx.hostwatch import _proc_fds
+    f = tmp_path / "held.txt"
+    f.write_text("x")
+    with open(f) as fh, open(tmp_path / "out.txt", "w") as out:
+        fds = dict(_proc_fds(os.getpid()) or [])
+        assert fds.get(str(f)) == "r"
+        assert fds.get(str(tmp_path / "out.txt")) == "w"
