@@ -76,3 +76,51 @@ def test_http_emitter_counts_events_it_had_to_drop():
         emit({"event_type": "x", "i": i})
     emit.flush()
     assert emit.dropped == 3
+
+
+def _simulate_quiet_host(monkeypatch, max_age_s):
+    """A quiet host: one event every 7 s, a poll tick every 1 s, a heartbeat every 15 s, for 10 minutes.
+    Returns the longest time an event sat in the collector before it was POSTed."""
+    import json as _json
+    import urllib.request
+
+    from kausalyx import hostwatch
+
+    now = [0.0]
+    sent_at: list[float] = []
+    waits: list[float] = []
+    queued: dict[str, float] = {}
+
+    class _Resp:
+        def read(self):
+            return b"{}"
+
+    def fake_urlopen(req, timeout=10):
+        for e in _json.loads(req.data)["events"]:
+            waits.append(now[0] - queued[e["event_id"]])
+        sent_at.append(now[0])
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    emit = hostwatch.http_emitter("http://kx", "t", max_age_s=max_age_s, clock=lambda: now[0])
+    n = 0
+    for step in range(600):
+        now[0] = float(step)
+        if step % 7 == 0:
+            n += 1
+            queued[f"e{n}"] = now[0]
+            emit({"event_id": f"e{n}", "event_type": "file_write"})
+        if step % 15 == 0:
+            queued[f"hb{step}"] = now[0]
+            emit({"event_id": f"hb{step}", "event_type": "collector_heartbeat"})
+        emit.tick()
+    return max(waits), len(sent_at)
+
+
+def test_quiet_host_events_leave_within_max_age(monkeypatch):
+    """v0.2: before, a quiet host's events waited for the next heartbeat (up to 15 s); now at most max_age_s."""
+    old_wait, old_posts = _simulate_quiet_host(monkeypatch, float("inf"))
+    new_wait, new_posts = _simulate_quiet_host(monkeypatch, 2.0)
+    assert old_wait >= 14.0
+    assert new_wait <= 2.0
+    assert new_posts <= 600 / 2 + 40  # bounded POST rate: at most one per max_age_s plus heartbeats

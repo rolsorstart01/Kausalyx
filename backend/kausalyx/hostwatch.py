@@ -277,12 +277,22 @@ class HostWatch:
                 self.heartbeat()
                 next_beat = time.time() + self.heartbeat_s
             self.poll()
+            tick = getattr(self.emit_raw, "tick", None)
+            if tick is not None:  # let a buffering emitter send events that have waited too long
+                with self.lock:
+                    tick()
             stop.wait(self.interval)
 
 
-def http_emitter(url: str, token: str, batch: int = 50):
-    """Buffer and POST to /api/ingest. A failed POST keeps the events for the next attempt (bounded)."""
+def http_emitter(url: str, token: str, batch: int = 50, max_age_s: float = 2.0, clock=time.monotonic):
+    """Buffer and POST to /api/ingest. A failed POST keeps the events for the next attempt (bounded).
+
+    The buffer is sent when it holds `batch` events, on a heartbeat, or (v0.2) once its oldest event has
+    waited `max_age_s`; the collector loop calls `tick()` after every poll. Before v0.2 a quiet host's
+    events waited for the next heartbeat (up to 15 s) before they left the machine.
+    """
     buf: list[dict[str, Any]] = []
+    oldest: list[float] = []  # enqueue time of buf[0], if any
 
     def flush() -> None:
         if not buf:
@@ -297,12 +307,20 @@ def http_emitter(url: str, token: str, batch: int = 50):
             over = max(0, len(buf) - 5000)
             del buf[:over]  # keep at most 5000 pending; the dropped ones show up as a seq gap
             emit.dropped += over  # type: ignore[attr-defined]  # reported in the next heartbeat
+        oldest[:] = [clock()] if buf else []  # retry pending events after another max_age_s, not every poll
 
     def emit(raw: dict[str, Any]) -> None:
+        if not buf:
+            oldest[:] = [clock()]
         buf.append(raw)
-        if len(buf) >= batch or raw["event_type"] == "collector_heartbeat":
+        if len(buf) >= batch or raw["event_type"] == "collector_heartbeat" or clock() - oldest[0] >= max_age_s:
+            flush()
+
+    def tick() -> None:
+        if buf and oldest and clock() - oldest[0] >= max_age_s:
             flush()
     emit.flush = flush  # type: ignore[attr-defined]
+    emit.tick = tick  # type: ignore[attr-defined]
     emit.dropped = 0  # type: ignore[attr-defined]
     return emit
 
