@@ -98,7 +98,7 @@ python -m kxbench.analyst_eval dev2 --model llama3.2:latest --limit 12   # needs
 
 Every harness run writes `benchmark/results/<split>-<detector hash>.json` and appends a row to `ledger.jsonl`. The generator is deterministic per seed, and each record stores the SHA-256 of its event stream, so a re-run can be checked byte for byte. final2 must not be re-run for tuning (protocol v2); its two runs are already recorded.
 
-**Latency distribution on final2** (improved detector, 118 detected runs): median 270.6 s, p90 1245 s, **p95 2284 s**. The tail is the slow and very slow relay families, whose attack spans run 20–40 minutes by design: the incident is raised when the impact step arrives, so detection time follows chain length. Event-time median 234.9 s; first cross-agent link median 212.9 s. Processing cost is about 0.3 ms per event (p50), so the delay is waiting for evidence, not computation.
+**Latency distribution on final2** (improved detector, 118 detected runs): median 270.6 s, p90 1245 s, **p95 2284 s**. The tail is the slow and very slow relay families (median detection 1197 s and 2430 s): their steps are spaced far apart by design, and the incident is raised when the impact step arrives, so detection time follows chain length. Event-time median 234.9 s; first cross-agent link median 212.9 s. Processing cost is about 0.3 ms per event (p50), so the delay is waiting for evidence, not computation.
 
 ## Configuration and migration changes
 
