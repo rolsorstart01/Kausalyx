@@ -12,6 +12,11 @@ The detector configuration is the shipped default; nothing is tuned on benchmark
 Usage:
   python -m kxbench.harness dev                 # development split (may be run any number of times)
   python -m kxbench.harness heldout             # held-out split; every run is recorded in results/ledger.jsonl
+  python -m kxbench.harness dev2                # generator-2.0 development split (fresh seeds)
+  python -m kxbench.harness final2              # generator-2.0 final split: run once, on a frozen detector
+
+Set KX_BENCH_DETECTOR=frozen to evaluate the preserved original detector (benchmark/frozen/kausalyx)
+instead of backend/kausalyx, so both detectors can be compared on the same fresh data.
 """
 
 from __future__ import annotations
@@ -19,6 +24,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import os
 import statistics
 import sys
 import time
@@ -28,7 +35,9 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "backend"))
+DETECTOR = os.getenv("KX_BENCH_DETECTOR", "current")
+DETECTOR_DIR = ROOT / "benchmark" / "frozen" if DETECTOR == "frozen" else ROOT / "backend"
+sys.path.insert(0, str(DETECTOR_DIR))
 
 from kausalyx.anomaly import Baseline  # noqa: E402
 from kausalyx.correlation import EngineConfig  # noqa: E402
@@ -45,8 +54,8 @@ SHIPPED = load_or_train()  # only its validated anomaly threshold is reused; the
 
 def detector_hash() -> str:
     h = hashlib.sha256()
-    for p in sorted((ROOT / "backend" / "kausalyx").glob("*.py")):
-        h.update(p.name.encode() + p.read_bytes())
+    for p in sorted((DETECTOR_DIR / "kausalyx").glob("*.py")):
+        h.update(p.name.encode() + p.read_bytes().replace(b"\r\n", b"\n"))  # same hash whatever git's line endings
     return h.hexdigest()[:16]
 
 
@@ -71,8 +80,11 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
     baseline_alert_attack = baseline_alert_other = 0
     first_baseline_hit: float | None = None
     t_start = time.perf_counter()
+    per_event: list[float] = []
     for deliver_t, raw in run.events:
+        t_ev = time.perf_counter()
         res = pipe.ingest_raw(raw, simulated=True)
+        per_event.append(time.perf_counter() - t_ev)
         for se in res.scored:
             if se.severity >= Severity.HIGH:
                 if se.event.event_id in attack:
@@ -106,7 +118,10 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
             "detected": bool(matched) if t["coordinated"] else None,
             "false_incidents": len(incidents) - len(matched) if t["kind"] in ("coordinated", "single") else len(incidents),
             "baseline_alerts_attack": baseline_alert_attack, "baseline_alerts_other": baseline_alert_other,
-            "seconds": round(elapsed, 3)}
+            "seconds": round(elapsed, 3),
+            "ingest_ms_p50": round(1000 * statistics.median(per_event), 3) if per_event else None,
+            "ingest_ms_max": round(1000 * max(per_event), 3) if per_event else None,
+            "attack_dropped": len(t["attack_dropped"])}
     if t["coordinated"]:
         rec["attack_events_delivered"] = len(delivered_attack)
         rec["attack_agents"] = t["attack_agents"]
@@ -135,6 +150,28 @@ def _med(xs: list[float]) -> float | None:
     return round(statistics.median(xs), 1) if xs else None
 
 
+def _pct(xs: list[float], q: float) -> float | None:
+    """Nearest-rank percentile."""
+    if not xs:
+        return None
+    ys = sorted(xs)
+    return round(ys[max(0, math.ceil(q * len(ys)) - 1)], 1)
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> list[float] | None:
+    if not n:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return [round(c - h, 3), round(c + h, 3)]
+
+
+def _f1(tp: int, fp: int, fn: int) -> float | None:
+    return round(2 * tp / (2 * tp + fp + fn), 3) if tp + fp + fn else None
+
+
 def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
     pos = [r for r in records if r["coordinated"]]
     neg = [r for r in records if not r["coordinated"]]
@@ -153,6 +190,7 @@ def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
                 "negatives": len(n), "false_positive_runs": sum(1 for r in n if r["n_incidents"] > 0),
                 "fpr": _rate(sum(1 for r in n if r["n_incidents"] > 0), len(n)),
                 "median_latency_s": _med([x["latency_s"] for x in m if x["latency_s"] is not None]),
+                "p90_latency_s": _pct([x["latency_s"] for x in m if x["latency_s"] is not None], 0.90),
                 "median_agent_recall": _med([x["agent_recall"] for x in m]),
                 "median_event_recall": _med([x["event_recall"] for x in m]),
                 "baseline_recall": _rate(sum(1 for r in p if r["baseline_detected"]), len(p)),
@@ -161,8 +199,20 @@ def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
     by = lambda key: {k: block([r for r in records if r[key] == k]) for k in sorted({r[key] for r in records})}  # noqa: E731
     all_incidents = sum(r["n_incidents"] for r in records)
     true_incidents = sum(1 for r in pos for i in r["incidents"] if i["attack_events"] > 0)
+    lat = [m["latency_s"] for m in matches if m["latency_s"] is not None]
     return {
+        "definitions": {
+            "positive_run": "coordinated family (two or more agents in one chain)",
+            "negative_run": "normal, benign look-alike, or single-agent misbehaviour",
+            "tp": "positive run where at least one incident contains at least one attack event",
+            "fp": "negative run with any incident", "recall": "tp / positive runs", "fpr": "fp / negative runs",
+            "precision": "tp / (tp + fp), run level", "f1": "2tp / (2tp + fp + fn)",
+            "latency_s": "delivery time the matching incident was first raised minus true time of the first attack event "
+                         "(over detected runs)", "ci": "Wilson 95% interval"},
         "kausalyx": {"tp": tp, "fn": len(pos) - tp, "fp": fp, "tn": len(neg) - fp, "recall": _rate(tp, len(pos)),
+                     "recall_ci": wilson(tp, len(pos)), "fpr_ci": wilson(fp, len(neg)), "f1": _f1(tp, fp, len(pos) - tp),
+                     "p90_latency_s": _pct(lat, 0.90), "p95_latency_s": _pct(lat, 0.95),
+                     "ingest_ms_p50": _med([r["ingest_ms_p50"] for r in records if r.get("ingest_ms_p50") is not None]),
                      "precision": _rate(tp, tp + fp), "fpr": _rate(fp, len(neg)),
                      "incident_precision": _rate(true_incidents, all_incidents),
                      "median_latency_s": _med([m["latency_s"] for m in matches if m["latency_s"] is not None]),
@@ -174,6 +224,7 @@ def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
                      "first_event_found_rate": _rate(sum(1 for m in matches if m["first_event_found"]), len(matches))},
         "single_event_baseline": {"tp": b_tp, "fn": len(pos) - b_tp, "fp": b_fp, "tn": len(neg) - b_fp,
                                   "recall": _rate(b_tp, len(pos)), "precision": _rate(b_tp, b_tp + b_fp),
+                                  "f1": _f1(b_tp, b_fp, len(pos) - b_tp),
                                   "fpr": _rate(b_fp, len(neg))},
         "by_family": by("family"), "by_kind": by("kind"), "by_condition": by("condition"),
     }
@@ -188,9 +239,9 @@ def main() -> None:
     det, gh = detector_hash(), generator_hash()
     ledger = RESULTS / "ledger.jsonl"
     RESULTS.mkdir(exist_ok=True)
-    if args.split == "heldout" and ledger.exists():
+    if args.split in ("heldout", "final2") and ledger.exists():
         prior = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
-        prior = [p for p in prior if p["split"] == "heldout"]
+        prior = [p for p in prior if p["split"] == args.split and p.get("detector_hash") == det]
         if prior:
             print(f"NOTE: held-out has been run {len(prior)} time(s) before; this run is recorded too.", file=sys.stderr)
     records = []
@@ -200,11 +251,11 @@ def main() -> None:
               f"detected={records[-1]['detected']}", file=sys.stderr)
     out = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "split": args.split, "runs": len(records), "detector_hash": det, "generator_hash": gh,
+        "split": args.split, "runs": len(records), "detector": DETECTOR, "detector_hash": det, "generator_hash": gh,
         "generator_version": gen.GENERATOR_VERSION,
         "config": {"seeds": [min(gen.SPLIT_SEEDS[args.split]), max(gen.SPLIT_SEEDS[args.split])], "limit": args.limit,
                    "families": gen.families_for(args.split), "kind_weights": gen.KIND_WEIGHTS,
-                   "conditions": gen.CONDITIONS, "warmup_s": gen.WARMUP_S, "eval_s": gen.EVAL_S,
+                   "conditions": gen.conditions_for(args.split), "warmup_s": gen.WARMUP_S, "eval_s": gen.EVAL_S,
                    "max_delay_s": gen.MAX_DELAY_S, "max_skew_s": gen.MAX_SKEW_S,
                    "engine": EngineConfig().__dict__, "anomaly_threshold": SHIPPED.threshold},
         "summary": summarise(records), "records": records,
@@ -212,7 +263,8 @@ def main() -> None:
     name = f"{args.split}-{det}.json"
     (RESULTS / name).write_text(json.dumps(out, indent=1))
     with ledger.open("a") as f:
-        f.write(json.dumps({"at": out["generated_at"], "split": args.split, "runs": len(records), "detector_hash": det,
+        f.write(json.dumps({"at": out["generated_at"], "split": args.split, "runs": len(records), "detector": DETECTOR,
+                            "detector_hash": det,
                             "generator_hash": gh, "file": name, "note": args.note,
                             "kausalyx": out["summary"]["kausalyx"]}) + "\n")
     print(json.dumps(out["summary"]["kausalyx"], indent=1))
