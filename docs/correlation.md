@@ -1,5 +1,7 @@
 # Correlation algorithm
 
+> For v1 see [v1/CORRELATION_RULES.md](v1/CORRELATION_RULES.md). This page describes v0.x and is kept for the record.
+
 Source: `backend/kausalyx/correlation.py`. The engine never scores an event on its own. It asks one question: *which earlier events, on other agents, is this event related to, and how strongly?*
 
 ## 1. Notable events

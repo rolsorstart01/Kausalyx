@@ -1,5 +1,7 @@
 # Known limitations
 
+> For v1 see [v1/KNOWN_LIMITATIONS.md](v1/KNOWN_LIMITATIONS.md). This page describes v0.x and is kept for the record.
+
 These are stated plainly so that nobody mistakes Kausalyx for more than it is. Updated 2026-12-17, after independent validation. Items marked **(2026-12-18)** were changed by the post-validation work; see [results/post-validation-report.md](results/post-validation-report.md).
 
 ## Detection

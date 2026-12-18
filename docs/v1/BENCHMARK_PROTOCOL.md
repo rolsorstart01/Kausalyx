@@ -74,4 +74,6 @@ None of this measures real-world efficacy.
 
 ## Changes after this file was committed
 
-(none yet)
+- **Freeze.** The detector was frozen at commit `3ba232f`, detector hash `693f5d3afbde9b32` (`72dd286`), with dev and val results committed.
+- **Single held-out run.** `test` was run once with `--final` against that hash (`3201b7b`, ledger row appended). The test split is now consumed and must not be described as held out again.
+- **Post-freeze code changes.** Two commits after the test run changed Python files in `backend/kausalyx/` and therefore the detector hash: `698fb59` (demo and live data never share a store) and `cca1b82` (hostwatch SIGTERM flush). The WebSocket and earlier collector fixes are inside the freeze. None changes scoring, relating, merging or classification. To check that, dev was re-run at the final hash `37c94e99c864f8d0`: all 300 runs produce predictions identical to the frozen `693f5d3afbde9b32` run (timing fields excluded). Recall 0.852 (132/155), FPR 0.046 (23/503), as at the freeze. Val and test were not re-run.
