@@ -8,10 +8,10 @@ Kausalyx is not a SIEM, a prompt-injection detector or a chatbot. It does not pr
 
 > **Honesty note.** The demo runs on **simulated telemetry**.
 >
-> - **Independent benchmark.** A separately written benchmark generator, which never imports the detector, puts held-out recall at **0.775** and the false-positive rate at **0.116**. It misses about a quarter of coordinated chains, and it flags about a quarter of benign multi-agent changes.
+> - **Independent benchmark.** A separately written, versioned benchmark (kxeval-3), which never imports the detector into its generator or scorer, puts held-out recall at **0.801** (173/216 coordinated chains) and the false-positive rate at **0.095** (64/672 benign or single-agent cases). It misses about 1 in 5 chains, is weakest on DNS-based chains (0.40–0.50), and flags most benign activity where one actor touches many agents (audit sweeps, shared datasets).
 > - **Host collector.** `hostwatch` is real and observes real processes, connections and files, but it is poll-based and cannot see DNS or file reads.
 >
-> Nothing here shows that Kausalyx detects real-world attacks. See [docs/limitations.md](docs/limitations.md) and [docs/results/benchmark-report.md](docs/results/benchmark-report.md).
+> Nothing here shows that Kausalyx detects real-world attacks. See [docs/limitations.md](docs/limitations.md) and [docs/results/v0.2-benchmark-report.md](docs/results/v0.2-benchmark-report.md).
 
 ![Incident graph](docs/screenshots/04-graph.png)
 
@@ -92,19 +92,32 @@ Each `--agent name=substring` rule matches a process by name or command line, an
 
 ```powershell
 cd backend
-python -m pytest -q                 # 42 tests: API, auth, correlation, analyst failure modes, real host collector
+python -m pytest -q                 # 75 tests: API, auth, correlation, analyst failure modes, real host collector, security regression
 python -m kausalyx.training         # refit the anomaly baseline
 python -m kausalyx.evaluation       # in-repo scenario evaluation -> docs/results/evaluation.md
 python -m kausalyx.lab              # real processes + audit-hook collector -> docs/results/lab.json
 cd ..\benchmark
-python -m pytest -q tests           # benchmark independence checks
-python -m kxbench.harness dev       # independent benchmark, dev split
+python -m pytest -q tests           # 24 tests: benchmark independence, determinism, split separation, scoring definitions
+python -m kxeval generate all       # benchmark v3: materialise dev / val / test datasets (deterministic)
+python -m kxeval verify all         # check them against the committed manifests
+python -m kxeval bench dev          # benchmark v3: detect + score + report, dev split
+python -m kxbench.harness dev       # older v2 benchmark, dev split
 python -m kxbench.analyst_eval heldout --model llama3.2:latest   # live analyst evaluation (needs Ollama)
 ```
 
 ## Results
 
-**Latest: fresh final split (2026-12-18).** 400 runs on new seeds, including four families never seen during development, with lossy, out-of-order, very late and collector-outage delivery. Run once per detector after freezing. Full write-up: [docs/results/post-validation-report.md](docs/results/post-validation-report.md).
+**Latest: benchmark v3, held-out test split (2026-12-18).** 400 runs with up to three simultaneous instances each, 21 scenario families (four only in the test split) and nine telemetry conditions. Scored per instance, with each detector run once after freezing. Protocol: [docs/benchmark-v3.md](docs/benchmark-v3.md). Full results: [docs/results/v0.2-benchmark-report.md](docs/results/v0.2-benchmark-report.md). Technical report and reproduction steps: [docs/results/v0.2-technical-report.md](docs/results/v0.2-technical-report.md).
+
+| | Recall | False-positive rate | Precision | F1 | Latency median / p95 |
+|---|---|---|---|---|---|
+| Kausalyx v0.2 (= v0.1) | 0.801 (173/216) | 0.095 (64/672) | 0.730 | 0.764 | 213 s / 2730 s |
+| Original detector (frozen) | 0.602 (130/216) | 0.137 (92/672) | 0.586 | 0.594 | 151 s / 1715 s |
+| Single-event baseline | 0.301 | 0.628 | 0.134 | 0.185 | — |
+
+Latency is mostly the attack's own pace. Once a chain's defining evidence has arrived, v0.2 raises within 0 s (median) and 16 s (p95). The original looks faster only because it misses most slow chains. v0.2 changes no detection outcome: it fixes late-event correlation and makes large clusters about 6× cheaper to process.
+
+**Previous: v2 fresh final split (2026-12-18).** 400 runs on new seeds, including four families never seen during development, with lossy, out-of-order, very late and collector-outage delivery. Run once per detector after freezing. Full write-up: [docs/results/post-validation-report.md](docs/results/post-validation-report.md).
 
 | | Recall | False-positive rate | Precision | F1 | Median latency |
 |---|---|---|---|---|---|
@@ -124,6 +137,7 @@ The older in-repo evaluation ([docs/results/evaluation.md](docs/results/evaluati
 - [Correlation algorithm](docs/correlation.md)
 - [Model training and evaluation](docs/model.md)
 - [Threat model](docs/threat-model.md)
+- [Benchmark v3 protocol](docs/benchmark-v3.md), [v0.2 benchmark report](docs/results/v0.2-benchmark-report.md), [v0.2 technical report](docs/results/v0.2-technical-report.md), [roadmap after v0.2](docs/roadmap-v0.3.md)
 - [Post-validation report](docs/results/post-validation-report.md) (all deliverables of the second round)
 - [Independent benchmark report](docs/results/benchmark-report.md) and analyst evaluations [v1](docs/results/analyst-evaluation.md), [v2](docs/results/analyst-evaluation-v2.md)
 - [Known limitations](docs/limitations.md)
