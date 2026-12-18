@@ -178,6 +178,12 @@ class _EdgeAgg:
 IDENTITY_RULES = frozenset({"data_handoff", "permission_enables", "credential_reuse", "process_lineage"})
 
 
+def is_identity(r: "Relationship") -> bool:
+    """An observed link resting on an identical, rare value: the identity rules, plus a DNS answer for an endpoint
+    the baseline never saw that another agent then used without resolving it itself (v1)."""
+    return r.rule in IDENTITY_RULES or (r.rule == "dns_resolution" and bool(dict(r.evidence).get("rare_endpoint")))
+
+
 class _UnionFind:
     def __init__(self) -> None:
         self.parent: dict[str, str] = {}
@@ -240,6 +246,7 @@ class CorrelationEngine:
         self.idx_family: dict[str, list[str]] = defaultdict(list)
         self.idx_credential: dict[str, list[str]] = defaultdict(list)
         self.idx_ip_from_dns: dict[str, list[str]] = defaultdict(list)
+        self.idx_conn_ip: dict[str, list[str]] = defaultdict(list)  # network connections by address (late DNS)
         self.idx_pid: dict[str, list[str]] = defaultdict(list)
         self.idx_ppid: dict[str, list[str]] = defaultdict(list)
         self.idx_agent: dict[str, list[str]] = defaultdict(list)
@@ -370,6 +377,8 @@ class CorrelationEngine:
         if e.category == Category.DNS:
             for ip in e.metadata.get("resolved", []) or []:
                 self.idx_ip_from_dns[str(ip)].append(e.event_id)
+        elif e.category == Category.NETWORK:
+            self.idx_conn_ip[e.resource.split(":")[0]].append(e.event_id)
         pid = e.metadata.get("pid")
         if pid is not None:
             self.idx_pid[f"{e.host_id}:{pid}"].append(e.event_id)
@@ -484,15 +493,18 @@ class CorrelationEngine:
                                cfg.identity_tau_s, credential_id=cred, shared_in_baseline=routine,
                                detail=f"credential {cred} seen with {x.event.agent_id} then {y.event.agent_id}"
                                       + (" (both roles use it in the baseline)" if routine else "")))
-        # 3. DNS answer followed by a connection to that address
+        # 3. DNS answer followed by a connection to that address. Evaluated when the connection arrives and, for a
+        # DNS answer that arrives after the connection it explains (batched resolver logs), when the answer arrives
+        # (late-event reconciliation, v1). Either way the edge points from the answer to the later connection.
         if e.category == Category.NETWORK:
             ip = e.resource.split(":")[0]
-            # Only answers given before the connection can explain it.
-            for a in self._not_after(self._candidates(self.idx_ip_from_dns, ip, ref_ts=e.ts), e):
-                same = a.event.agent_id == e.agent_id
-                keep(self._rel(a, b, "dns_resolution", 0.45 if same else 0.6, "observed", cfg.tau_s, ip=ip,
-                               domain=a.event.resource,
-                               detail=f"{a.event.agent_id} resolved {a.event.resource} to {ip}; {e.agent_id} connected to it"))
+            for a in self._not_after(self._candidates(self.idx_ip_from_dns, ip, cfg.identity_window_s, e.ts), e):
+                keep(self._dns_link(a, b, ip, late=False))
+        elif e.category == Category.DNS:
+            for ip in {str(x) for x in (e.metadata.get("resolved", []) or [])}:
+                for c in self._candidates(self.idx_conn_ip, ip, cfg.identity_window_s, e.ts):
+                    if c.event.ts > e.ts - self._skew(e, c.event) and c.event.event_id != e.event_id:
+                        keep(self._dns_link(b, c, ip, late=True))
         # 4. process lineage across sandboxes (either the child or, if it arrives late, the parent)
         ppid = e.metadata.get("ppid")
         pid = e.metadata.get("pid")
@@ -541,6 +553,61 @@ class CorrelationEngine:
                                    similarity=round(sim, 3),
                                    detail=f"{e.agent_id} repeats {agent}'s recent action sequence"))
         return [r for r in out.values() if r.a != r.b]
+
+    def _dns_link(self, a: ScoredEvent, b: ScoredEvent, ip: str, late: bool) -> Relationship | None:
+        """DNS answer `a` (resolving to `ip`) -> connection `b` to that address.
+
+        Strength depends on what the fleet baseline knows about the endpoint (v1):
+        * shared infrastructure (the address answers for other names, or 3+ roles reach it): an address match is
+          weak evidence; weight 0.15, short decay, so it rarely survives min_edge on its own;
+        * never seen in the baseline, across agents, and the connecting agent has no answer of its own for the
+          address: the address was most likely passed along. It is treated like any other rare shared value:
+          weight 0.7 with the identity horizon (a hand-off can take far longer than tau_s); if two or more other
+          agents resolved the address themselves, the name is a fleet-wide lookup and the link is downgraded to the
+          "resolved it too" weight even when the connecting agent's own answer has not arrived yet;
+        * otherwise the v0.2 behaviour: 0.6 across agents, 0.45 within one agent, decaying with tau_s.
+        """
+        cfg = self.cfg
+        same = a.event.agent_id == b.event.agent_id
+        prof = self.baseline.endpoint_profile(a.event.resource, ip)
+        own = (not same) and self._has_own_answer(b, ip)
+        dt = b.event.ts - a.event.ts
+        if not own and not same and prof["unseen"] and self._resolver_count(ip, a.event.agent_id, b) >= 2:
+            own = True  # several other agents looked the name up themselves: a fleet-wide lookup, not a hand-off
+        if prof["shared_infrastructure"]:
+            base, tau, kind = 0.15, cfg.tau_s, "shared_infrastructure"
+        elif prof["unseen"] and not same and not own:
+            base, tau, kind = 0.7, cfg.identity_tau_s, "unseen_endpoint_passed_on"
+        else:
+            if dt > cfg.window_s:
+                return None
+            base, tau, kind = (0.45 if same else (0.3 if own else 0.6)), cfg.tau_s, (
+                "connecting_agent_resolved_it_too" if own else "seen_endpoint")
+        extra = {"delivery": "late_dns"} if late else {}
+        return self._rel(a, b, "dns_resolution", base, "observed", tau, ip=ip, domain=a.event.resource,
+                         endpoint=kind, rare_endpoint=kind == "unseen_endpoint_passed_on", **extra,
+                         detail=f"{a.event.agent_id} resolved {a.event.resource} to {ip}; {b.event.agent_id} connected to it"
+                                + (" (the answer arrived after the connection)" if late else ""))
+
+    def _resolver_count(self, ip: str, source_agent: str, conn: ScoredEvent) -> int:
+        """Agents other than the source and the connecting agent with their own answer for `ip` near the connection.
+
+        Under late delivery the connecting agent's own answer may not have arrived yet; if two or more other agents
+        resolved the same address independently, the name is being looked up across the fleet (a status page, a
+        package mirror) rather than passed from one agent to another."""
+        e = conn.event
+        others = {d.event.agent_id for d in self._candidates(self.idx_ip_from_dns, ip, self.cfg.window_s, e.ts)}
+        others.discard(source_agent)
+        others.discard(e.agent_id)
+        return len(others)
+
+    def _has_own_answer(self, conn: ScoredEvent, ip: str) -> bool:
+        """Did the connecting agent itself receive an answer for `ip` before the connection (within the window)?"""
+        e = conn.event
+        for d in self._candidates(self.idx_ip_from_dns, ip, self.cfg.window_s, e.ts):
+            if d.event.agent_id == e.agent_id and d.event.ts <= e.ts + self._skew(d.event, e):
+                return True
+        return False
 
     def _merge(self, x: str, y: str) -> str:
         rx, ry = self.uf.find(x), self.uf.find(y)
@@ -639,7 +706,7 @@ class CorrelationEngine:
                 if cross:
                     agg.cross += 1
                     agg.cross_ends |= {r.a, r.b}
-                    if r.basis == "observed" and r.rule in IDENTITY_RULES:
+                    if r.basis == "observed" and is_identity(r):
                         agg.identity_cross.append(r)
                 agg.miss *= 1.0 - (r.strength if cross else r.strength * 0.5)
                 imp = self._edge_impact(r)

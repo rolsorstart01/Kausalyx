@@ -300,7 +300,7 @@ def test_dns_answer_within_clock_skew_still_links(engine):
     _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.11:443", 100, cat="network", bytes_out=5000))
     dns = [r for r in rels if r.rule == "dns_resolution"]
     assert dns and dict(dns[0].evidence)["order_uncertain"] is True
-    assert dns[0].strength < 0.6  # base weight 0.6, decayed by |dt| = 20 s
+    assert dns[0].strength < 0.7  # base weight (unseen endpoint) 0.7, decayed by |dt| = 20 s
 
 
 def test_same_host_shares_a_clock_so_no_skew_tolerance(engine):
