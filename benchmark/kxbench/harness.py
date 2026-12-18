@@ -77,6 +77,7 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
                     {p["sandbox_id"]: SandboxPolicy.from_dict(p) for p in run.policies}, allow_replay=True)
     attack = set(t["attack_event_ids"])
     first_seen: dict[str, float] = {}       # incident id -> delivery time it was first raised
+    trigger_ts: dict[str, float] = {}       # incident id -> event time of the event that raised it
     baseline_alert_attack = baseline_alert_other = 0
     first_baseline_hit: float | None = None
     t_start = time.perf_counter()
@@ -94,6 +95,9 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
                     baseline_alert_other += 1
         for iid in res.incidents_created:
             first_seen.setdefault(iid, deliver_t)
+            real = [x.event.ts for x in res.scored if x.event.category.value != "collector"]
+            if real:
+                trigger_ts.setdefault(iid, real[0])
     elapsed = time.perf_counter() - t_start
 
     incidents = []
@@ -109,6 +113,7 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
             "inferred_edges": sum(1 for e in edges if e.basis == "inferred"),
             "earliest_event": min(inc.event_ids, key=lambda i: pipe.engine.events[i].event.ts),
             "raised_at": first_seen.get(inc.id),
+            "trigger_ts": trigger_ts.get(inc.id),
         })
     matched = [i for i in incidents if i["attack_events"] > 0]
     delivered_attack = attack - set(t["attack_dropped"])
@@ -130,8 +135,15 @@ def evaluate_run(run: gen.Run) -> dict[str, Any]:
         best = max(matched, key=lambda i: i["attack_events"])
         incident_events = next(inc.event_ids for inc in pipe.incidents.values() if inc.id == best["id"])
         earliest_true = min(delivered_attack, key=lambda i: t["true_ts"][i]) if delivered_attack else None
+        # Latency split: event-time from the first attack event to the event that raised the incident
+        # (waiting for the chain to unfold), and the rest (delivery delay of that event). Both use
+        # observed timestamps, so per-host clock skew (bounded by the generator) blurs the split slightly.
+        first_obs = pipe.engine.events[earliest_true].event.ts if earliest_true in pipe.engine.events else None
+        structural = (round(best["trigger_ts"] - first_obs, 1)
+                      if first_obs is not None and best["trigger_ts"] is not None else None)
         rec["match"] = {
             "latency_s": round(best["raised_at"] - t["first_attack_t"], 1) if best["raised_at"] is not None else None,
+            "latency_chain_s": structural,
             "attack_span_s": round(t["last_attack_t"] - t["first_attack_t"], 1),
             "event_recall": round(best["attack_events"] / max(1, len(delivered_attack)), 3),
             "event_precision": round(best["attack_events"] / best["n_events"], 3),

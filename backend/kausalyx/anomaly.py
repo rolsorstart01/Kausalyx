@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .policy import is_external
+from .sequence import SequenceLedger
 from .schema import Category, Event
 
 LAMBDA_BIGRAM = 0.6
@@ -77,6 +78,7 @@ class Baseline:
     prev_count_role: dict[str, Counter] = field(default_factory=lambda: defaultdict(Counter))
     unigram_global: Counter = field(default_factory=Counter)
     resource_roles: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    credential_roles: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     calibration: list[float] = field(default_factory=list)  # sorted normal scores
     threshold: float = 0.95  # percentile above which an event is "anomalous"
     trained_events: int = 0
@@ -94,6 +96,9 @@ class Baseline:
             self.prev_count_role[role][prev] += 1
             last[e.agent_id] = tok
             self.resource_roles[resource_family(e)].add(role)
+            cred = e.metadata.get("credential_id")
+            if cred:
+                self.credential_roles[str(cred)].add(role)
             self.trained_events += 1
         return self
 
@@ -147,6 +152,11 @@ class Baseline:
             return 1.0
         return 1.0 / (1.0 + (len(roles) - 1) * 1.5) if role_of(e) in roles else 1.0 / len(roles)
 
+    def credential_shared_normally(self, credential: str, role_a: str, role_b: str) -> bool:
+        """True when the baseline already saw both roles use this credential (a shared deployment identity)."""
+        roles = self.credential_roles.get(credential, set())
+        return role_a in roles and role_b in roles
+
     def is_novel_for_role(self, e: Event) -> bool:
         return role_of(e) not in self.resource_roles.get(resource_family(e), set())
 
@@ -158,6 +168,7 @@ class Baseline:
             "prev_count_role": {k: dict(v) for k, v in self.prev_count_role.items()},
             "unigram_global": dict(self.unigram_global),
             "resource_roles": {k: sorted(v) for k, v in self.resource_roles.items()},
+            "credential_roles": {k: sorted(v) for k, v in self.credential_roles.items()},
             "calibration": self.calibration,
             "threshold": self.threshold,
             "trained_events": self.trained_events,
@@ -174,6 +185,7 @@ class Baseline:
         b.prev_count_role = defaultdict(Counter, {k: Counter(v) for k, v in d["prev_count_role"].items()})
         b.unigram_global = Counter(d["unigram_global"])
         b.resource_roles = defaultdict(set, {k: set(v) for k, v in d["resource_roles"].items()})
+        b.credential_roles = defaultdict(set, {k: set(v) for k, v in d.get("credential_roles", {}).items()})
         b.calibration = d["calibration"]
         b.threshold = d["threshold"]
         b.trained_events = d["trained_events"]
@@ -181,16 +193,43 @@ class Baseline:
 
 
 class StreamScorer:
-    """Scores events one at a time, remembering each agent's previous token."""
+    """Scores events one at a time, remembering each agent's previous token.
+
+    The bigram term needs the agent's true previous action. When delivery is out of order, or
+    the collector's sequence numbers show events missing in between, that previous action is
+    unknown, so the event is scored on the role unigram alone instead of on a wrong transition
+    (a wrong transition looks anomalous and inflates notable events under loss and reordering).
+    """
+
+    UNKNOWN = "<unknown>"  # never a trained context: _prob falls back to the role unigram
 
     def __init__(self, baseline: Baseline):
         self.b = baseline
-        self.last: dict[str, str] = {}
+        self.last: dict[str, tuple[str, float, str | None, int | None]] = {}
+        self.ledger = SequenceLedger()
+        self.unknown_context = 0
 
     def score(self, e: Event) -> float:
         if e.category == Category.COLLECTOR:
             return 0.0
         tok = token(e)
-        raw = -math.log(self.b._prob(role_of(e), self.last.get(e.agent_id, "<start>"), tok))
-        self.last[e.agent_id] = tok
+        seq = e.metadata.get("seq")
+        inst = e.metadata.get("collector_instance")
+        stream = f"{e.source}/{inst}" if isinstance(seq, int) and inst else None
+        if stream is not None:
+            self.ledger.observe(stream, seq)
+        prev = "<start>"
+        newer = True
+        last = self.last.get(e.agent_id)
+        if last is not None:
+            ptok, pts, pstream, pseq = last
+            newer = e.ts >= pts
+            continuous = newer and (stream is None or pstream is None or (
+                stream == pstream and pseq is not None and seq > pseq
+                and not self.ledger.missing_between(stream, pseq, seq)))
+            prev = ptok if continuous else self.UNKNOWN
+            self.unknown_context += not continuous
+        raw = -math.log(self.b._prob(role_of(e), prev, tok))
+        if newer:
+            self.last[e.agent_id] = (tok, e.ts, stream, seq if stream else None)
         return self.b.percentile(raw)

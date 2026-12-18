@@ -102,3 +102,75 @@ def test_every_relationship_explains_itself(engine):
         assert d["confidence"] in ("strong", "moderate", "weak") and d["interpretation"]
         assert d["evidence"]["detail"]
         assert engine.events[r.a].event.ts <= engine.events[r.b].event.ts + engine.cfg.skew_s
+
+
+# --- delayed delivery, sequence integrity, coordinated-but-benign activity ---
+
+from kausalyx.sequence import SequenceLedger  # noqa: E402
+
+
+def test_sequence_ledger_reconciles_late_events_instead_of_reporting_loss():
+    led = SequenceLedger()
+    assert led.observe("c/1", 1) == ("in_order", 0)
+    assert led.observe("c/1", 5) == ("gap", 3)
+    assert led.missing_between("c/1", 1, 5)
+    assert led.observe("c/1", 3) == ("late_fill", 0)
+    assert led.observe("c/1", 3) == ("stale", 0)       # duplicate
+    led.observe("c/1", 2), led.observe("c/1", 4)
+    assert not led.missing_between("c/1", 1, 5)        # gap fully filled by late arrivals
+    assert led.streams["c/1"].late_filled == 3
+
+
+def test_out_of_order_event_is_scored_without_a_wrong_previous_action(engine):
+    s = engine.baseline.score_stream()
+    s.score(ev("etl", "file_write", "/data/out/f1.csv", 5000))
+    s.score(ev("etl", "file_write", "/data/out/f2.csv", 5100))
+    before = s.unknown_context
+    s.score(ev("etl", "file_write", "/data/out/f3.csv", 5050))  # arrives after a newer event
+    assert s.unknown_context == before + 1
+
+
+def test_credential_shared_in_baseline_is_weak_evidence():
+    normal = []
+    for i in range(30):
+        normal += [ev("svc", "token_use", "db", i * 60, cat="auth", credential_id="shared-ro"),
+                   ev("rep", "token_use", "db", i * 60 + 10, cat="auth", credential_id="shared-ro")]
+    b = Baseline().fit(normal[:40]).calibrate(normal[40:])
+    assert b.credential_shared_normally("shared-ro", "svc", "rep")
+    eng = CorrelationEngine(b, EngineConfig(), {})
+    eng.ingest(ev("svc", "token_use", "db", 9000, cat="auth", credential_id="shared-ro"))
+    eng.ingest(ev("rep", "token_use", "db", 9010, cat="auth", credential_id="shared-ro"))
+    eng.ingest(ev("svc", "token_use", "db", 9100, cat="auth", credential_id="stolen"))
+    eng.ingest(ev("rep", "token_use", "db", 9110, cat="auth", credential_id="stolen"))
+    reuse = {dict(r.evidence)["credential_id"]: r for r in edges(eng).values() if r.rule == "credential_reuse"}
+    assert dict(reuse["shared-ro"].evidence)["shared_in_baseline"]
+    assert reuse["shared-ro"].strength < reuse["stolen"].strength
+
+
+def test_slow_handoff_past_the_statistical_window_is_still_linked(engine):
+    w = ev("etl", "file_write", "/tmp/x/slow.bin", 5000)
+    r = ev("rep", "file_read", "/tmp/x/slow.bin", 5000 + 3600)   # 1 h later, 4x window_s
+    engine.ingest(w)
+    for i in range(20):   # unrelated traffic in between advances the engine clock
+        engine.ingest(ev("other", "file_read", f"/home/other/n{i % 3}.md", 5100 + i * 170))
+    engine.ingest(r)
+    assert any(x.rule == "data_handoff" and (x.a, x.b) == (w.event_id, r.event_id) for x in edges(engine).values())
+
+
+def test_coordination_without_impact_is_kept_as_related_with_a_reason(engine):
+    # three agents read a new config file and restart a tool, in stage order, but nothing leaves,
+    # no secret is read and no policy is broken: a rollout, not an incident.
+    t = 6000
+    for a in ("etl", "rep", "other"):
+        engine.ingest(ev(a, "file_read", "/etc/app/new.conf", t))
+        engine.ingest(ev(a, "file_write", "/tmp/x/app.pid", t + 5))
+        engine.ingest(ev(a, "process_start", "app-reload", t + 10, cat="process"))
+        t += 30
+    from kausalyx.correlation import Classification
+    assert all(c.classification != Classification.SUSPECTED for c in engine.clusters.values())
+    rollout = max(engine.clusters.values(), key=lambda c: len(c.agents))
+    assert len(rollout.agents) == 3 and rollout.score >= engine.cfg.suspect_score
+    assert rollout.classification == Classification.RELATED and "no impact indicator" in rollout.notes[0]
+    # the same chain becomes an incident once one member sends data to a new external destination
+    engine.ingest(ev("other", "net_connect", "203.0.113.9:443", t + 20, cat="network"))
+    assert any(c.classification == Classification.SUSPECTED and c.impact for c in engine.clusters.values())

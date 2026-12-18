@@ -31,6 +31,10 @@ def _match(value: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(value, p) for p in patterns)
 
 
+def is_sensitive_path(path: str) -> bool:
+    return _match(path, SENSITIVE_MEDIUM + SENSITIVE_HIGH)
+
+
 _DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
 
 
