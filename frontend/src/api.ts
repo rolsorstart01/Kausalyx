@@ -18,7 +18,10 @@ export interface IncidentSummary {
   id: string; classification: string; score: number; severity: Severity; engine_severity: Severity
   agents: string[]; events: number; first_event_ts: string | null; detected_event_ts: string | null
   detected_wall: string | null; status: string; assignee: string | null; confirmed: boolean; simulated: boolean
+  chain_status?: ChainStatus
 }
+
+export type ChainStatus = 'confirmed_observed' | 'partially_observed' | 'inferred' | 'unverified_hypothesis'
 
 export interface EventRow {
   event_id: string; timestamp: string; agent_id: string; workload_id: string; sandbox_id: string; host_id: string
@@ -46,6 +49,7 @@ export interface Reconstruction {
   baseline_comparison: { max_single_event_severity: Severity; single_event_alerts: number; events_below_alert_threshold: number }
   detection: { first_event_ts: string; provisional_at_event_ts: string; event_time_to_detection_s: number }
   simulated: boolean
+  chain_status?: ChainStatus; unobserved?: string[]; impact_indicators?: string[]; engine_notes?: string[]
 }
 
 export interface GraphNode {
@@ -67,7 +71,9 @@ export interface IncidentDetail {
 
 export interface Analyst {
   untrusted: true; provider: string; status: 'model' | 'deterministic'; rejected_reason: string | null
-  output: { summary: string; connections: { relationship_id: string; explanation: string }[]; timeline_summary: string; missing_evidence: string[]; investigation_questions: string[]; cited_event_ids: string[] }
+  output: { summary: string; connections: { relationship_id: string; explanation: string }[]; timeline_summary: string; missing_evidence: string[]; investigation_questions: string[]; cited_event_ids: string[]
+    observed_facts?: { statement: string; event_ids: string[] }[]
+    hypotheses?: { statement: string; confidence: 'low' | 'medium' | 'high'; supporting_event_ids: string[] }[] }
 }
 
 export interface DemoState {

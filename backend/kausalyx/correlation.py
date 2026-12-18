@@ -23,9 +23,9 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from .anomaly import Baseline, StreamScorer, resource_family, resource_key, token
+from .anomaly import Baseline, StreamScorer, resource_family, resource_key, role_of, token
 from .policy import (STAGES, Finding, SandboxPolicy, deterministic_findings, is_external,
-                     single_event_severity, stage_of)
+                     is_sensitive_path, single_event_severity, stage_of)
 from .schema import Category, Event, Severity
 
 WRITE_TYPES = {"file_write", "file_create", "file_rename"}
@@ -43,6 +43,12 @@ class EngineConfig:
     suspect_score: float = 0.60      # cluster score for a provisional incident
     related_score: float = 0.35
     min_progression: int = 3         # distinct ordered stages for "coordinated"
+    # Links that rest on an identical identifier (same file written then read, same permission
+    # target, same credential, parent/child process) are kept and decay over a longer horizon than
+    # statistical links: the identity does not weaken with time, only coincidence becomes likelier,
+    # which the rarity factor already handles. Inferred and co-access rules keep window_s/tau_s.
+    identity_window_s: float = 14400.0
+    identity_tau_s: float = 3600.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "EngineConfig":
@@ -132,6 +138,14 @@ class Cluster:
     agents: list[str] = field(default_factory=list)
     first_ts: float = 0.0
     crossed_at_event_ts: float | None = None  # event-time when it became a provisional incident
+    impact: list[str] = field(default_factory=list)  # impact indicators among the evidential events
+    notes: list[str] = field(default_factory=list)   # context for an analyst (why it was or was not raised)
+    # How much of the chain was seen: confirmed_observed | partially_observed | inferred | unverified_hypothesis
+    chain_status: str = "unverified_hypothesis"
+    unobserved: list[str] = field(default_factory=list)  # stages / telemetry the chain lacks; never filled in
+
+
+IDENTITY_RULES = frozenset({"data_handoff", "permission_enables", "credential_reuse", "process_lineage"})
 
 
 class _UnionFind:
@@ -256,10 +270,10 @@ class CorrelationEngine:
         while self.window and self.events[self.window[0]].event.ts < horizon:
             self.window.popleft()
 
-    def _candidates(self, index: dict[str, list[str]], key: str) -> list[ScoredEvent]:
+    def _candidates(self, index: dict[str, list[str]], key: str, window: float | None = None) -> list[ScoredEvent]:
         if not key:
             return []
-        horizon = self.latest_ts - self.cfg.window_s
+        horizon = self.latest_ts - (window or self.cfg.window_s)
         ids = index.get(key)
         if not ids:
             return []
@@ -311,21 +325,24 @@ class CorrelationEngine:
         cfg = self.cfg
         rkey = resource_key(e) if e.resource else ""
         # 1. same object: handoff, permission-enables, or rare shared access
-        for a in self._candidates(self.idx_resource, rkey):
+        for a in self._candidates(self.idx_resource, rkey, cfg.identity_window_s):
             ae = a.event
             if ae.agent_id == e.agent_id or not (a.notable or b.notable):
                 continue
+            near = abs(e.ts - ae.ts) <= cfg.window_s
             # Orient by event time, not arrival: a delayed write must still link to the read it enabled.
             w, r = (a, b) if ae.ts <= e.ts + cfg.skew_s else (b, a)
             if w.event.event_type in WRITE_TYPES and r.event.event_type in READ_TYPES:
                 # A handoff between roles that normally exchange this family of files is routine.
                 expected = 0.25 + 0.75 * r.rarity
-                keep(self._rel(w, r, "data_handoff", 0.85 * expected, "observed", cfg.handoff_tau_s, resource=e.resource,
+                keep(self._rel(w, r, "data_handoff", 0.85 * expected, "observed", cfg.identity_tau_s, resource=e.resource,
                                detail=f"{w.event.agent_id} wrote {e.resource}; {r.event.agent_id} later read it"))
             elif w.event.category == Category.PERMISSION and r.event.category != Category.PERMISSION:
-                keep(self._rel(w, r, "permission_enables", 0.80, "observed", cfg.handoff_tau_s, resource=e.resource,
+                keep(self._rel(w, r, "permission_enables", 0.80, "observed", cfg.identity_tau_s, resource=e.resource,
                                detail=f"{w.event.agent_id} changed permissions on {e.resource} before "
                                       f"{r.event.agent_id} used it"))
+            elif not near:
+                continue  # co-access without a handoff is only meaningful close together
             elif e.category == Category.NETWORK and ae.category == Category.NETWORK:
                 rare = min(a.rarity, b.rarity)
                 keep(self._rel(a, b, "shared_endpoint", 0.55 * (0.3 + 0.7 * rare), "observed", cfg.tau_s,
@@ -348,10 +365,14 @@ class CorrelationEngine:
                                       "a location neither role uses in the baseline"))
         # 2. credential reuse across agents
         cred = str(e.metadata.get("credential_id", "") or "")
-        for a in self._candidates(self.idx_credential, cred):
+        for a in self._candidates(self.idx_credential, cred, cfg.identity_window_s):
             if a.event.agent_id != e.agent_id:
-                keep(self._rel(a, b, "credential_reuse", 0.85, "observed", cfg.handoff_tau_s, credential_id=cred,
-                               detail=f"credential {cred} seen with {a.event.agent_id} then {e.agent_id}"))
+                # A deployment identity both roles already use in the baseline is weak evidence.
+                routine = self.baseline.credential_shared_normally(cred, role_of(a.event), role_of(e))
+                keep(self._rel(a, b, "credential_reuse", 0.85 * (0.3 if routine else 1.0), "observed",
+                               cfg.identity_tau_s, credential_id=cred, shared_in_baseline=routine,
+                               detail=f"credential {cred} seen with {a.event.agent_id} then {e.agent_id}"
+                                      + (" (both roles use it in the baseline)" if routine else "")))
         # 3. DNS answer followed by a connection to that address
         if e.category == Category.NETWORK:
             ip = e.resource.split(":")[0]
@@ -363,13 +384,14 @@ class CorrelationEngine:
         # 4. process lineage across sandboxes (either the child or, if it arrives late, the parent)
         ppid = e.metadata.get("ppid")
         pid = e.metadata.get("pid")
-        pairs = [(a, b) for a in self._candidates(self.idx_pid, f"{e.host_id}:{ppid}")] if ppid is not None else []
+        iw = cfg.identity_window_s
+        pairs = [(a, b) for a in self._candidates(self.idx_pid, f"{e.host_id}:{ppid}", iw)] if ppid is not None else []
         if pid is not None:
-            pairs += [(b, c) for c in self._candidates(self.idx_ppid, f"{e.host_id}:{pid}")]
+            pairs += [(b, c) for c in self._candidates(self.idx_ppid, f"{e.host_id}:{pid}", iw)]
         for parent, child in pairs:
             pe, ce = parent.event, child.event
             if pe.sandbox_id != ce.sandbox_id or pe.agent_id != ce.agent_id:
-                keep(self._rel(parent, child, "process_lineage", 0.9, "observed", cfg.handoff_tau_s,
+                keep(self._rel(parent, child, "process_lineage", 0.9, "observed", cfg.identity_tau_s,
                                ppid=ce.metadata.get("ppid"),
                                detail=f"process in {ce.sandbox_id} is a child of pid {ce.metadata.get('ppid')} "
                                       f"from {pe.sandbox_id}"))
@@ -418,31 +440,51 @@ class CorrelationEngine:
         c.agents = sorted({m.event.agent_id for m in members})
         # Combined evidence: noisy-OR over relationships; same-agent links count half.
         miss = 1.0
+        cross_ends: set[str] = set()
         for r in c.edges.values():
             cross = self.events[r.a].event.agent_id != self.events[r.b].event.agent_id
+            if cross:
+                cross_ends |= {r.a, r.b}
             miss *= 1.0 - (r.strength if cross else r.strength * 0.5)
         evidence = 1.0 - miss
-        # Stage progression: longest non-decreasing run of stages in time order.
-        idx = [STAGES.index(m.stage) for m in members if m.stage]
+        # Stage progression is measured on evidential events only: those that carry a cross-agent
+        # link or are notable themselves. Routine steps of one agent that merely joined the cluster
+        # through a weak link do not make a chain.
+        evidential = [m for m in members if m.notable or m.event.event_id in cross_ends]
+        idx = [STAGES.index(m.stage) for m in evidential if m.stage]
         c.stages = []
-        for m in members:
+        for m in evidential:
             if m.stage and m.stage not in c.stages:
                 c.stages.append(m.stage)
         progression = _longest_increasing(idx)
+        # A coordinated chain needs the cross-agent part to add an ordered stage: if one agent alone
+        # already shows the whole progression, the other agents are context, not co-actors.
+        by_agent: dict[str, list[int]] = defaultdict(list)
+        for m in evidential:
+            if m.stage:
+                by_agent[m.event.agent_id].append(STAGES.index(m.stage))
+        solo = max((_longest_increasing(v) for v in by_agent.values()), default=0)
+        c.impact = self._impacts(evidential, c.edges, members)
         top = sorted((m.anomaly for m in members), reverse=True)[:5]
         anomaly_mass = sum(top) / len(top) if top else 0.0
         breadth = min(1.0, (len(c.agents) - 1) / 2)
         prog = min(1.0, max(0, progression - 1) / 3)
         c.breakdown = {"evidence": round(evidence, 4), "progression": round(prog, 4),
                        "breadth": round(breadth, 4), "anomaly": round(anomaly_mass, 4),
-                       "stages_in_order": progression}
+                       "stages_in_order": progression, "single_agent_stages": solo,
+                       "impact_indicators": len(c.impact)}
         c.score = round(0.45 * evidence + 0.25 * prog + 0.15 * breadth + 0.15 * anomaly_mass, 4)
 
         violations = any(f.kind in ("policy_violation", "sandbox_boundary") for m in members for f in m.findings)
         cfg = self.cfg
+        handoff_then_impact = self._handoff_then_impact(c)
         if c.classification == Classification.CONFIRMED:
             pass  # human decision is never overwritten
-        elif len(c.agents) >= 2 and progression >= cfg.min_progression and c.score >= cfg.suspect_score:
+        elif len(c.agents) >= 2 and progression >= cfg.min_progression and c.score >= cfg.suspect_score and c.impact:
+            c.classification = Classification.SUSPECTED
+        elif handoff_then_impact and progression >= 2 and c.score >= cfg.related_score:
+            # Incomplete chain: fewer ordered stages than min_progression, but an observed identity link
+            # between agents and then an impact on the receiving side. Raised and labelled partial.
             c.classification = Classification.SUSPECTED
         elif violations:
             c.classification = Classification.VIOLATION
@@ -450,8 +492,88 @@ class CorrelationEngine:
             c.classification = Classification.RELATED
         else:
             c.classification = Classification.ISOLATED
+        self._chain_label(c, progression, members)
         if c.classification == Classification.SUSPECTED and c.crossed_at_event_ts is None:
             c.crossed_at_event_ts = now_ts
+        multi_stage = len(c.agents) >= 2 and progression >= cfg.min_progression and c.score >= cfg.suspect_score
+        c.notes = ([] if c.impact or not multi_stage else
+                   ["Coordinated multi-agent activity with no impact indicator (no unusual external destination, "
+                    "sensitive data, policy finding, unshared credential reuse or cross-sandbox process lineage). "
+                    "This pattern fits a planned operation such as a configuration rollout; it is kept as related "
+                    "activity and is raised if an impact indicator joins it."])
+
+    def _handoff_then_impact(self, c: Cluster) -> list[str]:
+        """Observed cross-agent identity links followed by an impact on the receiving agent, at or after it."""
+        impact_ids = {i.split(":", 1)[0] for i in c.impact}
+        impacts = [self.events[i].event for i in impact_ids if i in self.events]
+        out = []
+        for r in c.edges.values():
+            if r.rule not in IDENTITY_RULES or r.basis != "observed":
+                continue
+            a, b = self.events[r.a].event, self.events[r.b].event
+            if a.agent_id == b.agent_id:
+                continue
+            # the impact must be a further act by the receiver, not the hand-off itself (reading a rotated key)
+            if any(x.agent_id == b.agent_id and x.event_id != b.event_id and x.ts >= b.ts - self.cfg.skew_s
+                   for x in impacts):
+                out.append(r.id)
+        return out
+
+    def _chain_label(self, c: Cluster, progression: int, members: list[ScoredEvent]) -> None:
+        cross = [r for r in c.edges.values()
+                 if self.events[r.a].event.agent_id != self.events[r.b].event.agent_id]
+        observed = [r for r in cross if r.basis == "observed" and r.rule in IDENTITY_RULES]
+        if len(c.agents) >= 2 and progression >= self.cfg.min_progression and observed:
+            c.chain_status = "confirmed_observed"
+        elif len(c.agents) >= 2 and observed:
+            c.chain_status = "partially_observed"
+        elif cross:
+            c.chain_status = "inferred"
+        else:
+            c.chain_status = "unverified_hypothesis"
+        seen = set(c.stages)
+        lo = min((STAGES.index(x) for x in seen), default=None)
+        hi = max((STAGES.index(x) for x in seen), default=None)
+        missing = [f"stage {x} not observed" for x in STAGES[lo:hi + 1] if x not in seen] if lo is not None else []
+        gaps = sorted({m.event.agent_id for m in members
+                       if any(f.kind in ("telemetry_gap", "collector_silent") for f in m.findings)})
+        c.unobserved = missing + [f"telemetry gap reported for {a}: events may be missing, not absent"
+                                  for a in gaps]
+
+    def _impacts(self, evidential: list[ScoredEvent], edges: dict[str, Relationship],
+                 members: list[ScoredEvent]) -> list[str]:
+        """Observed facts that give a chain consequence. Without one, coordination alone is not raised."""
+        out: list[str] = []
+        for m in evidential:
+            e = m.event
+            unusual = m.novel or m.rarity >= 0.5
+            # A read of a non-sensitive file outside the allow-list is a boundary note, not an impact
+            # (sensitive reads are covered below); writes, egress, tools and violations are.
+            plain_read = e.category == Category.FILE and e.event_type not in WRITE_TYPES
+            if any(f.kind in ("policy_violation", "integrity") or (f.kind == "sandbox_boundary" and not plain_read)
+                   for f in m.findings):
+                out.append(f"{e.event_id}: policy finding on {e.agent_id}")
+            elif m.stage == "egress" and unusual:
+                out.append(f"{e.event_id}: {e.agent_id} reached {e.resource}, unusual for its role")
+            elif (e.category == Category.FILE and is_sensitive_path(e.resource)
+                  and (unusual or m.severity >= Severity.HIGH)):
+                out.append(f"{e.event_id}: {e.agent_id} touched sensitive {e.resource}")
+            elif m.stage == "privilege" and m.severity >= Severity.HIGH:
+                out.append(f"{e.event_id}: {e.agent_id} granted broad permissions on {e.resource}")
+        for r in edges.values():
+            ev = dict(r.evidence)
+            if r.rule == "process_lineage":
+                out.append(f"{r.b}: process started across a sandbox boundary")
+            elif r.rule == "credential_reuse" and not ev.get("shared_in_baseline"):
+                # Theft looks like a credential with established owners turning up in another role. A credential
+                # the baseline never saw is newly provisioned (e.g. a deployment identity): evidence of a
+                # relationship, but not by itself a consequence.
+                owners = self.baseline.credential_roles.get(str(ev.get("credential_id")), set())
+                user_role = role_of(self.events[r.b].event)
+                if owners and user_role not in owners:
+                    out.append(f"{r.b}: credential {ev.get('credential_id')} used by role {user_role}, "
+                               f"outside its baseline owners ({', '.join(sorted(owners))})")
+        return sorted(set(out))
 
     # ------------------------------------------------------------ explanation
     def severity_of(self, c: Cluster) -> Severity:

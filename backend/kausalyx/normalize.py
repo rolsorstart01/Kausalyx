@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from . import integrity
 from .schema import Category, Event, Integrity
+from .sequence import SequenceLedger
 
 Adapter = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -86,7 +87,7 @@ class Normaliser:
         self.allow_replay = allow_replay
         self._seen_ids: OrderedDict[str, None] = OrderedDict()
         self._seen_hashes: OrderedDict[str, None] = OrderedDict()
-        self._last_seq: dict[str, int] = {}
+        self.sequences = SequenceLedger()  # outstanding numbers per stream; late arrivals fill them
 
     def _remember(self, store: OrderedDict[str, None], key: str) -> None:
         store[key] = None
@@ -145,11 +146,10 @@ class Normaliser:
         if not isinstance(seq, int) or not instance:
             return []
         stream = f"{event.source}/{instance}"
-        last = self._last_seq.get(stream)
-        self._last_seq[stream] = max(seq, last or seq)
-        if last is None or seq <= last + 1:
-            return []
-        missing = seq - last - 1
+        last = self.sequences.streams[stream].high if stream in self.sequences.streams else None
+        kind, missing = self.sequences.observe(stream, seq)
+        if kind != "gap":
+            return []  # in order, a late event filling a reported gap, or a stale number
         return [
             Event(
                 event_id=f"gap-{uuid.uuid4().hex[:12]}",
@@ -162,7 +162,8 @@ class Normaliser:
                 event_type="telemetry_gap",
                 resource=stream,
                 action="gap_detected",
-                observed=f"{missing} event(s) missing between seq {last} and {seq}",
+                observed=f"{missing} event(s) not yet received between seq {last} and {seq} "
+                         "(may still arrive late; the collector health view shows how many were later filled)",
                 source="kausalyx-normaliser",
                 metadata={"missing": missing, "from_seq": last, "to_seq": seq, "stream": stream},
                 simulated=simulated,

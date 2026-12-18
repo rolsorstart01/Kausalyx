@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import sqlite3
 import logging
 import time
 from collections import defaultdict, deque
@@ -103,6 +104,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):  # noqa: ANN202
         svc = Service(settings)
         auth.bootstrap_users(svc.db, svc.data_dir)
+        svc.db.audit("system", "startup", None, {"mode": settings.mode, "warnings": settings.security_warnings})
+        for w in settings.security_warnings:
+            log.warning("security: %s", w)
         state["svc"] = svc
         worker = asyncio.create_task(svc.notification_worker())
         yield
@@ -154,14 +158,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/auth/login")
     def login(body: Login, request: Request) -> dict[str, Any]:
         ip = request.client.host if request.client else "?"
-        f = failures[ip]
-        while f and f[0] < time.time() - 60:
-            f.popleft()
-        if len(f) >= 5:
+        # Throttle per address and per account, so spreading guesses over many addresses does not help.
+        buckets = [failures[f"ip:{ip}"], failures[f"user:{body.username.lower()}"]]
+        for f in buckets:
+            while f and f[0] < time.time() - 60:
+                f.popleft()
+        if len(buckets[0]) >= 5 or len(buckets[1]) >= 10:
             raise HTTPException(429, "too many failed attempts; wait a minute")
         row = svc().db.one("SELECT * FROM users WHERE username=?", (body.username,))
         if not row or not auth.check_password(body.password, row["pw_hash"]):
-            f.append(time.time())
+            for f in buckets:
+                f.append(time.time())
             svc().db.audit(body.username, "login_failed", None, {"ip": ip})
             raise HTTPException(401, "invalid credentials")
         svc().db.audit(row["username"], "login", None, {"ip": ip})
@@ -174,7 +181,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "version": __version__}
+        return {"ok": True, "version": __version__, "mode": settings.mode}
 
     # -------------------------------------------------------------- ingest
     @app.post("/api/ingest")
@@ -332,6 +339,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "destinations": s.db.get_config("destinations", []),
             "sources": [{"source": k, "signing": "hmac-sha256"} for k in sorted(settings.collector_keys)],
             "ingest_token_configured": bool(settings.ingest_token),
+            "mode": settings.mode, "require_signatures": settings.require_signatures,
+            "security_warnings": settings.security_warnings,
             "isolation_adapter": s.workflow.adapter.name, "analyst_model": settings.analyst_model,
             "smtp_configured": bool(settings.smtp_host), "levels": LEVELS,
             "detection_rules": DETECTION_RULES,
@@ -381,8 +390,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def add_user(body: UserBody, u: dict[str, Any] = Depends(r_admin)) -> dict[str, Any]:
         try:
             auth.create_user(svc().db, body.username, body.role, body.password, body.email)
-        except Exception as exc:  # noqa: BLE001 - duplicate username etc.
+        except ValueError as exc:  # our own validation messages
             raise HTTPException(400, str(exc)) from None
+        except sqlite3.IntegrityError:  # never echo database errors to the client
+            raise HTTPException(409, "user already exists") from None
         svc().db.audit(u["username"], "user_created", body.username, {"role": body.role})
         return {"ok": True}
 

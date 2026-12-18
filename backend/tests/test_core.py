@@ -51,9 +51,10 @@ def test_rejects_future_timestamps_outside_replay():
 
 def test_dedup_by_id_and_content():
     n = Normaliser()
-    assert n.normalise(raw_event()).status == "accepted"
-    assert n.normalise(raw_event()).status == "duplicate"
-    assert n.normalise(raw_event(event_id="e-2")).status == "duplicate"  # same content, new id
+    ts = datetime.now(timezone.utc).isoformat()  # fixed: a fresh now() per call made content differ (flaky)
+    assert n.normalise(raw_event(timestamp=ts)).status == "accepted"
+    assert n.normalise(raw_event(timestamp=ts)).status == "duplicate"
+    assert n.normalise(raw_event(event_id="e-2", timestamp=ts)).status == "duplicate"  # same content, new id
 
 
 def test_wire_cannot_set_trusted_fields():
@@ -125,3 +126,15 @@ def test_analyst_output_cannot_cite_invented_ids(baseline):
     fake = AnalystOutput(summary="x", timeline_summary="x", cited_event_ids=["evt-made-up"],
                          connections=[Connection(relationship_id="rel-made-up", explanation="x")])
     assert len(validate_against(fake, recon)) == 2
+
+
+def test_late_event_fills_a_reported_gap_instead_of_counting_as_loss():
+    n = Normaliser(allow_replay=True)
+    meta = {"collector_instance": "c-1", "seq": 1}
+    n.normalise(raw_event(event_id="s-1", metadata=meta))
+    gap = n.normalise(raw_event(event_id="s-4", resource="/tmp/a", metadata={**meta, "seq": 4}))
+    assert any(d.event_type == "telemetry_gap" for d in gap.derived)
+    late = n.normalise(raw_event(event_id="s-2", resource="/tmp/b", metadata={**meta, "seq": 2}))
+    assert late.status == "accepted" and not late.derived       # no second gap, no false loss
+    st = next(iter(n.sequences.streams.values()))
+    assert st.late_filled == 1 and st.outstanding == [3]

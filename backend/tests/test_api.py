@@ -14,7 +14,7 @@ def client(tmp_path_factory, monkeypatch_module):
     for k, v in {"KX_DB_PATH": str(d / "kx.db"), "KX_ADMIN_PASSWORD": "admin-pass-123",
                  "KX_ANALYST_PASSWORD": "analyst-pass-123", "KX_VIEWER_PASSWORD": "viewer-pass-123",
                  "KX_ISOLATION_ADAPTER": "simulated", "KX_JWT_SECRET": "t" * 40, "KX_INGEST_TOKEN": "ingest-abc",
-                 "KX_COLLECTOR_KEYS": "sim-collector=k0123456789", "KX_ANALYST_MODEL": ""}.items():
+                 "KX_COLLECTOR_KEYS": "sim-collector=k0123456789,hostwatch=hw-test-key-0123", "KX_ANALYST_MODEL": ""}.items():
         monkeypatch_module.setenv(k, v)
     with TestClient(create_app(Settings())) as c:
         yield c
@@ -128,7 +128,8 @@ def test_websocket_takes_token_in_first_message_not_url(client):
 def test_oversized_nested_metadata_is_rejected(client):
     ev = {"event_id": "big-1", "timestamp": "2026-01-01T00:00:00+00:00", "agent_id": "a", "workload_id": "w",
           "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
-          "action": "read", "source": "s", "metadata": {"blob": [["x" * 500] * 40]}}
+          "action": "read", "source": "sim-collector", "metadata": {"blob": [["x" * 500] * 40]}}
+    ev["signature"] = __import__("kausalyx.integrity", fromlist=["sign"]).sign(ev, b"k0123456789")
     r = client.post("/api/ingest", json={"events": [ev]}, headers={"x-kausalyx-ingest-token": "ingest-abc"})
     assert r.json()["counts"]["rejected"] == 1 and "metadata larger" in r.json()["reasons"][0]
 
@@ -145,13 +146,27 @@ def test_unsigned_sources_rejected_when_signatures_required(client):
         r = client.post("/api/ingest", json={"events": [ev]}, headers={"x-kausalyx-ingest-token": "ingest-abc"})
         assert r.json()["counts"]["rejected"] == 1 and "unsigned source" in r.json()["reasons"][0]
     finally:
-        cfg.require_signatures = False
+        cfg.require_signatures = True   # the secure-mode default this client runs with
+
+
+def test_forged_or_unsigned_event_from_a_keyed_source_is_rejected_in_secure_mode(client):
+    from datetime import datetime, timezone
+    from kausalyx import integrity
+    ev = {"event_id": "forge-1", "timestamp": datetime.now(timezone.utc).isoformat(), "agent_id": "a", "workload_id": "w",
+          "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
+          "action": "read", "source": "hostwatch", "metadata": {}}
+    bad = {**ev, integrity.SIGNATURE_FIELD: integrity.sign(ev, b"wrong-key")}
+    good = {**ev, "event_id": "forge-2"}
+    good[integrity.SIGNATURE_FIELD] = integrity.sign(good, b"hw-test-key-0123")
+    r = client.post("/api/ingest", json={"events": [ev, bad, good]}, headers={"x-kausalyx-ingest-token": "ingest-abc"}).json()
+    assert r["counts"] == {"accepted": 1, "duplicate": 0, "rejected": 2}
+    assert all("signature missing or invalid" in x for x in r["reasons"])
 
 
 def test_collector_health_reports_capabilities_and_gaps(client):
     from kausalyx.hostwatch import HostWatch
     sent = []
-    hw = HostWatch(["x=never-matches-anything-kx"], [], [], sent.append, key=None, host_id="hw-test-host")
+    hw = HostWatch(["x=never-matches-anything-kx"], [], [], sent.append, key=b"hw-test-key-0123", host_id="hw-test-host")
     hw.heartbeat()
     hw.emit("lab-agent", "file", "file_write", "/tmp/a", "write", "w")
     next(hw.seq)  # one event lost in transit
@@ -164,3 +179,57 @@ def test_collector_health_reports_capabilities_and_gaps(client):
     assert row["capabilities"]["dns_query"].startswith("not observed")
     agents = {a["agent_id"] for a in client.get("/api/agents", headers=auth(client, "viewer")).json()}
     assert "lab-agent" in agents and not any(a.startswith("collector:") for a in agents)
+
+
+def test_deeply_nested_metadata_is_rejected(client):
+    deep: dict = {"v": 1}
+    for _ in range(8):
+        deep = {"n": deep}
+    ev = {"event_id": "deep-1", "timestamp": "2026-01-01T00:00:00+00:00", "agent_id": "a", "workload_id": "w",
+          "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
+          "action": "read", "source": "sim-collector", "metadata": deep}
+    ev["signature"] = __import__("kausalyx.integrity", fromlist=["sign"]).sign(ev, b"k0123456789")
+    r = client.post("/api/ingest", json={"events": [ev]}, headers={"x-kausalyx-ingest-token": "ingest-abc"})
+    assert r.json()["counts"]["rejected"] == 1 and "nested deeper" in r.json()["reasons"][0]
+
+
+def test_health_and_config_state_the_security_mode(client):
+    assert client.get("/api/health").json()["mode"] == "secure"
+    cfg = client.get("/api/config", headers=auth(client, "admin")).json()
+    assert cfg["require_signatures"] is True and cfg["mode"] == "secure"
+
+
+def test_secure_mode_refuses_unsafe_settings_and_dev_mode_lists_them(monkeypatch):
+    monkeypatch.delenv("KX_JWT_SECRET", raising=False)
+    monkeypatch.delenv("KX_REQUIRE_SIGNATURES", raising=False)
+    monkeypatch.delenv("KX_ALLOW_FUTURE_TIMESTAMPS", raising=False)
+    monkeypatch.setenv("KX_MODE", "secure")
+    with pytest.raises(ValueError, match="KX_JWT_SECRET is required"):
+        Settings()
+    monkeypatch.setenv("KX_JWT_SECRET", "s" * 40)
+    monkeypatch.setenv("KX_ALLOW_FUTURE_TIMESTAMPS", "1")
+    with pytest.raises(ValueError, match="refused in secure mode"):
+        Settings()
+    monkeypatch.setenv("KX_MODE", "dev")
+    dev = Settings()
+    assert dev.require_signatures is False
+    assert dev.security_warnings[0].startswith("DEVELOPMENT MODE")
+    assert any("unsigned" in w for w in dev.security_warnings)
+
+
+def test_reconstruction_states_how_much_of_the_chain_was_observed(client, incident):
+    a = auth(client, "viewer")
+    body = client.get(f"/api/incidents/{incident}", headers=a).json()["reconstruction"]
+    assert body["chain_status"] in {"confirmed_observed", "partially_observed", "inferred", "unverified_hypothesis"}
+    assert isinstance(body["unobserved"], list) and body["impact_indicators"]
+    summary = next(i for i in client.get("/api/incidents", headers=a).json() if i["id"] == incident)
+    assert summary["chain_status"] == body["chain_status"]
+
+
+# keep last: it fills the test client's failed-login buckets for a minute
+def test_login_is_throttled_per_account_across_addresses(client):
+    for _ in range(10):
+        client.post("/api/auth/login", json={"username": "viewer2", "password": "wrong"},
+                    headers={"x-forwarded-for": "ignored"})
+    r = client.post("/api/auth/login", json={"username": "viewer2", "password": "wrong"})
+    assert r.status_code == 429

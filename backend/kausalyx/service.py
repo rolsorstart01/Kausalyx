@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import simulator
+from . import integrity, simulator
 from .alerting import LEVELS, Notifier
 from .analyst import run_analyst
 from .correlation import EngineConfig, ScoredEvent
@@ -112,6 +112,10 @@ class Service:
             if (self.settings.require_signatures and not simulated and isinstance(raw, dict)
                     and str(raw.get("source", "")) not in self.settings.collector_keys):
                 res = IngestResult("rejected", "unsigned source not accepted (KX_REQUIRE_SIGNATURES=1)")
+            elif (self.settings.require_signatures and not simulated and isinstance(raw, dict)
+                    and not integrity.verify(raw, self.settings.collector_keys[str(raw.get("source", ""))])):
+                # kept in raw_ingest below as evidence, but never correlated
+                res = IngestResult("rejected", "signature missing or invalid for a keyed source")
             else:
                 res = self.pipeline.ingest_raw(raw, fmt, simulated)
             counts[res.status] = counts.get(res.status, 0) + 1
@@ -148,10 +152,17 @@ class Service:
             age = now - c["last_seen"] if "last_seen" in c else None
             limit = 3 * float(c.get("heartbeat_s") or 60)
             status = ("silent" if c["instance"] in silent else "stale" if age is None or age > limit else "reporting")
+            seq = self._sequence_health(c)
             out.append(c | {"age_s": None if age is None else round(age, 1), "status": status,
                             "missing_events": c.get("missing_events", 0),
+                            # of the reported missing numbers, how many later arrived and how many still have not
+                            "late_filled_events": seq["late_filled"], "still_missing_events": seq["outstanding"],
                             "declares_capabilities": bool(c.get("capabilities"))})
         return sorted(out, key=lambda c: c["instance"])
+
+    def _sequence_health(self, c: dict[str, Any]) -> dict[str, int]:
+        st = self.pipeline.normaliser.sequences.streams.get(f"{c.get('source')}/{c['instance']}")
+        return {"late_filled": st.late_filled if st else 0, "outstanding": len(st.outstanding) if st else 0}
 
     def _after_ingest(self, res: IngestResult) -> None:
         for se in res.scored:
@@ -201,9 +212,13 @@ class Service:
             "engine_severity": inc.severity, "agents": inc.agents, "events": len(inc.event_ids),
             "first_event_ts": _iso(inc.first_event_ts), "detected_event_ts": _iso(inc.detected_event_ts),
             "detected_wall": _iso(inc.detected_wall), "status": wf["status"], "assignee": wf["assignee"],
-            "confirmed": bool(wf["confirmed"]), "simulated": all(
+            "confirmed": bool(wf["confirmed"]), "chain_status": self._chain_status(inc), "simulated": all(
                 self.pipeline.engine.events[e].event.simulated for e in inc.event_ids if e in self.pipeline.engine.events),
         }
+
+    def _chain_status(self, inc: IncidentState) -> str:
+        c = next((self.pipeline.engine.cluster_of(e) for e in inc.event_ids if e in self.pipeline.engine.events), None)
+        return getattr(c, "chain_status", "unverified_hypothesis")
 
     def incidents(self) -> list[dict[str, Any]]:
         return sorted((self.incident_summary(i) for i in self.pipeline.incidents.values()),

@@ -9,7 +9,8 @@ silence it from inside. It polls the OS and reports, for the process trees of th
   observed      process start/exit with parent and ancestry, outbound TCP/UDP connections per process,
                 file create/modify/delete under watched directories, content changes of sandbox config
                 files, container lifecycle (only if the `docker` CLI can reach a daemon), its own heartbeat.
-  not observed  DNS lookups (no portable unprivileged source), file *reads* (polling cannot see them),
+  partial       file reads: only files an agent process still holds open when the collector polls.
+  not observed  DNS lookups (no portable unprivileged source; the in-process audit-hook collector does see them),
                 anything shorter-lived than the poll interval, processes outside the configured agent trees,
                 connections of processes the collector's user is not allowed to inspect.
 
@@ -47,7 +48,8 @@ CAPABILITIES = {
     "process_ancestry": "observed (parent chain up to 4 levels)",
     "net_connect": "observed (per-process sockets; needs permission to inspect the process)",
     "file_write": "observed under watched directories (create/modify/delete by snapshot diff)",
-    "file_read": "not observed (polling cannot see reads; use the audit-hook collector in-process)",
+    "file_read": "partially observed: files an agent process holds open at poll time (open_files); short reads "
+                 "between polls are missed. Read vs write mode is known on Linux only; elsewhere reported as file_open",
     "dns_query": "not observed (no portable unprivileged DNS source)",
     "sandbox_config_change": "observed for listed config files (content hash)",
     "container_lifecycle": "observed only when the docker CLI can reach a daemon",
@@ -79,6 +81,7 @@ class HostWatch:
         self.interval, self.heartbeat_s = interval, heartbeat_s
         self.owner: dict[int, str] = {}            # pid -> agent name for every process in an agent tree
         self.conns: set[tuple[int, str]] = set()
+        self.opened: set[tuple[int, str]] = set()
         self.files = self._snapshot()
         self.hashes = {c: self._hash(c) for c in self.configs}
         self.counts = {"events": 0, "errors": 0, "polls": 0}
@@ -136,6 +139,29 @@ class HostWatch:
             agent = self.owner.pop(pid)
             self.emit(agent, "process", "process_exit", str(pid), "exit", f"process {pid} exited", pid=pid)
         self._connections(alive)
+        self._open_files(alive)
+
+    def _open_files(self, alive: dict[int, psutil.Process]) -> None:
+        for pid, agent in list(self.owner.items()):
+            p = alive.get(pid)
+            if p is None:
+                continue
+            try:
+                handles = p.open_files()
+            except (psutil.Error, OSError):
+                continue  # not permitted for this process: stated in CAPABILITIES
+            for h in handles:
+                if (pid, h.path) in self.opened:
+                    continue
+                self.opened.add((pid, h.path))
+                mode = getattr(h, "mode", None)  # Linux only
+                if mode and mode != "r":
+                    continue  # writes are reported by the directory diff
+                kind = "file_read" if mode == "r" else "file_open"
+                self.emit(agent, "file", kind, h.path, "read" if mode == "r" else "open",
+                          f"process {pid} holds {h.path} open" + (" for reading" if mode == "r" else ""),
+                          pid=pid, mode=mode or "unknown", attribution="process", observed_via="open_files_poll")
+        self.opened = {(pid, path) for pid, path in self.opened if pid in alive}
 
     def _connections(self, alive: dict[int, psutil.Process]) -> None:
         for pid, agent in list(self.owner.items()):
@@ -229,7 +255,9 @@ class HostWatch:
     def heartbeat(self) -> None:
         self.emit(f"collector:{SOURCE}-{self.host}"[:128], "collector", "collector_heartbeat", self.instance, "heartbeat",
                   f"{SOURCE} alive, watching {len(self.owner)} agent processes",
-                  capabilities=CAPABILITIES, counters=dict(self.counts), heartbeat_s=self.heartbeat_s,
+                  capabilities=CAPABILITIES, counters={**self.counts,
+                                                       "dropped_unsent": int(getattr(self.emit_raw, "dropped", 0))},
+                  heartbeat_s=self.heartbeat_s,
                   agents=sorted(set(self.owner.values())))
 
     def poll(self) -> None:
@@ -266,13 +294,16 @@ def http_emitter(url: str, token: str, batch: int = 50):
             urllib.request.urlopen(req, timeout=10).read()
             del buf[:500]
         except OSError:
-            del buf[:-5000]  # keep at most 5000 pending; the dropped ones show up as a seq gap
+            over = max(0, len(buf) - 5000)
+            del buf[:over]  # keep at most 5000 pending; the dropped ones show up as a seq gap
+            emit.dropped += over  # type: ignore[attr-defined]  # reported in the next heartbeat
 
     def emit(raw: dict[str, Any]) -> None:
         buf.append(raw)
         if len(buf) >= batch or raw["event_type"] == "collector_heartbeat":
             flush()
     emit.flush = flush  # type: ignore[attr-defined]
+    emit.dropped = 0  # type: ignore[attr-defined]
     return emit
 
 

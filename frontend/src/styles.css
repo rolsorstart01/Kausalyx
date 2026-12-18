@@ -201,3 +201,11 @@ table.data tr.notable td:first-child { box-shadow: inset 2px 0 0 var(--amber); }
   .compare > div + div { border-left: 0; border-top: 1px solid var(--line); }
   .kv { grid-template-columns: 1fr; }
 }
+
+/* chain assessment above the incident graph */
+.chain { display: grid; grid-template-columns: 1.2fr 1fr 1fr 1fr; gap: 18px; margin-bottom: 14px; }
+.chain-col h3 { margin: 0 0 6px; }
+.chain-col ul { margin: 0; padding-left: 16px; }
+.chain-col p { margin: 6px 0 0; }
+@media (max-width: 1100px) { .chain { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 640px) { .chain { grid-template-columns: 1fr; } }

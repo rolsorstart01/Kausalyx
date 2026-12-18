@@ -52,3 +52,17 @@ No threshold, weight or rule is tuned on held-out results.
 
 - 2026-12-17: added `kxbench/misses.py` and `kxbench/analyst_eval.py`. Both are analysis tools only. No detector code, threshold, generator or seed was changed.
 - 2026-12-17: API, collector, analyst and schema files changed (detector hash now `73b907c704606fd8`). A dev re-run gave results identical to `5dd7325c` on all 60 runs, record by record, so the held-out result still describes current detection.
+
+## Protocol v2 (written 2026-12-18, before any final2 run)
+
+The original held-out split cannot evaluate an improved detector: its families and generator code were read while improving the detector, and its results were used to choose what to work on. v2 adds fresh splits instead of re-using it.
+
+| Split | Seeds | Families | Use |
+|---|---|---|---|
+| dev2 | 200000–200119 | dev + held-out + v2 families (partial_relay, beacon_first_relay, canary_rollout, deploy_rollout) | development; run as often as needed |
+| final2 | 300000–300399 | all of the above + final-only families (very_slow_relay, credential_partial, tooling_push, dataset_refresh) | run once per detector, after freezing |
+
+- Conditions in dev2/final2 add `late_heavy` (40 % of events delayed up to 900 s) and `collector_outage` (one collector goes dark for a stretch, then resumes) to the four v1 conditions.
+- final2 seeds and the four final-only families were not generated, run or inspected while the detector was being changed. The final-only family code was written alongside the dev2 families, by the same author as the detector, before the detector work started. That is a real limitation: the author knows what kinds of scenario exist, though not how any final2 run looks.
+- Labels and metrics are as in v1. Added: F1, latency p90/p95, Wilson 95 % intervals, per-condition and per-family tables, and three latency clocks (delivery time of the incident; event time of the trigger; event time of the first cross-agent link).
+- Freeze rule: the detector is frozen at the commit that adds this section plus any later commit that touches only docs or benchmark tooling. final2 is run once with that detector and once with the frozen original (`KX_BENCH_DETECTOR=frozen`). Both results are reported as they come out. No detector change is made after seeing final2; if a bug is found it is reported, not fixed, in this evaluation.

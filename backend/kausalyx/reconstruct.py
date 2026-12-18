@@ -208,6 +208,11 @@ def reconstruct(engine: CorrelationEngine, event_ids: set[str], incident_id: str
         "resources_affected": resources,
         "statements": statements,
         "uncertainties": uncertainties,
+        # How much of the chain was seen. Stages between observed ones are named as gaps, never filled in.
+        "chain_status": getattr(cluster, "chain_status", "unverified_hypothesis"),
+        "unobserved": list(getattr(cluster, "unobserved", [])),
+        "impact_indicators": list(getattr(cluster, "impact", [])),
+        "engine_notes": list(getattr(cluster, "notes", [])),
         "next_steps": next_steps,
         "stages": stages_seen,
         "baseline_comparison": {

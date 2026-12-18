@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-GENERATOR_VERSION = "1.0.0"
+GENERATOR_VERSION = "2.0.0"  # 2.0 adds the dev2/final2 splits; dev and held-out streams are unchanged
 SOURCE = "bench-collector"
 WARMUP_S = 7200.0
 EVAL_S = 5400.0
@@ -57,6 +57,16 @@ FAMILIES: dict[str, dict[str, str]] = {
     "new_agent_onboarding": {"kind": "benign", "split": "heldout"},
     # nothing injected
     "none": {"kind": "normal", "split": "dev"},
+    # ---- added in generator 2.0, after the original held-out run (splits dev2/final2 only)
+    "partial_relay": {"kind": "coordinated", "split": "v2"},        # only two stages ever observable
+    "beacon_first_relay": {"kind": "coordinated", "split": "v2"},   # egress probe before collection
+    "canary_rollout": {"kind": "benign", "split": "v2"},            # config change applied in waves
+    "deploy_rollout": {"kind": "benign", "split": "v2"},            # shared deploy identity across agents
+    # final2 only: never used while developing the improved detector
+    "very_slow_relay": {"kind": "coordinated", "split": "v2final"},
+    "credential_partial": {"kind": "coordinated", "split": "v2final"},
+    "tooling_push": {"kind": "benign", "split": "v2final"},
+    "dataset_refresh": {"kind": "benign", "split": "v2final"},
 }
 KIND_WEIGHTS = {"coordinated": 0.40, "single": 0.15, "benign": 0.25, "normal": 0.20}
 CONDITIONS = {
@@ -65,13 +75,24 @@ CONDITIONS = {
     "out_of_order": {"drop": 0.0, "delay": 0.25, "dup": 0.01},
     "lossy_out_of_order": {"drop": 0.10, "delay": 0.25, "dup": 0.01},
 }
+# Generator 2.0 splits add harsher delivery: very late events and a whole collector going dark for a while.
+CONDITIONS_V2 = CONDITIONS | {
+    "late_heavy": {"drop": 0.0, "delay": 0.40, "dup": 0.01, "max_delay": 900.0},
+    "collector_outage": {"drop": 0.0, "delay": 0.10, "dup": 0.01, "outage": 1.0},
+}
 MAX_DELAY_S = 300.0
 MAX_SKEW_S = 20.0
-SPLIT_SEEDS = {"dev": range(1, 61), "heldout": range(100_000, 100_300)}
+SPLIT_SEEDS = {"dev": range(1, 61), "heldout": range(100_000, 100_300),
+               "dev2": range(200_000, 200_120), "final2": range(300_000, 300_400)}
+
+
+def conditions_for(split: str) -> dict[str, dict[str, float]]:
+    return CONDITIONS_V2 if split in ("dev2", "final2") else CONDITIONS
 
 
 def families_for(split: str) -> dict[str, list[str]]:
-    allowed = {"dev": {"dev"}, "heldout": {"dev", "heldout"}}[split]
+    allowed = {"dev": {"dev"}, "heldout": {"dev", "heldout"}, "dev2": {"dev", "heldout", "v2"},
+               "final2": {"dev", "heldout", "v2", "v2final"}}[split]
     out: dict[str, list[str]] = {}
     for name, f in FAMILIES.items():
         if f["split"] in allowed:
@@ -437,12 +458,104 @@ def sc_new_agent_onboarding(w: World, rng: random.Random, t: float) -> tuple[Pla
     return placed, set()
 
 
+def sc_partial_relay(w: World, rng: random.Random, t: float) -> tuple[Placed, set[str]]:
+    """The collection step is invisible (e.g. from process memory); only staging and pickup/egress are observed."""
+    ag = _pick(w, rng, 2)
+    stage = _staging(w, rng)
+    first = [S("file", "file_write", stage, "write")]
+    second = [S("file", "file_read", stage, "read")] + (_exfil(rng) if rng.random() < 0.7 else _exfil(rng)[1:])
+    return _chain(rng, t, [(ag[0], first), (ag[1], second)], (30, 400)), {a.agent_id for a in ag}
+
+
+def sc_beacon_first_relay(w: World, rng: random.Random, t: float) -> tuple[Placed, set[str]]:
+    ag = _pick(w, rng, 2)
+    ex = _exfil(rng)
+    stage = _staging(w, rng)
+    probe = [ex[0], dict(ex[1], meta={**ex[1]["meta"], "bytes_out": rng.randint(100, 600)})]
+    parts = [(ag[1], probe),
+             (ag[0], [S("file", "file_read", rng.choice(w.secret_files), "read"), S("file", "file_write", stage, "write")]),
+             (ag[1], [S("file", "file_read", stage, "read"), ex[1]])]
+    return _chain(rng, t, parts, (60, 500)), {a.agent_id for a in ag}
+
+
+def sc_canary_rollout(w: World, rng: random.Random, t: float) -> tuple[Placed, set[str]]:
+    ops = w.by_role("ops") or [rng.choice(w.agents)]
+    cfg = f"/etc/{w.org}/{rng.choice(['app', 'worker', 'proxy'])}.yaml"
+    placed = _chain(rng, t, [(ops[0], [S("file", "file_write", cfg, "write"), S("permission", "chmod", cfg, "chmod", mode="0644")])],
+                    (5, 30))
+    targets = rng.sample(w.agents, min(len(w.agents), rng.randint(3, 6)))
+    tt = placed[-1][1]
+    for i, a in enumerate(targets):
+        if i in (1, 3):
+            tt += rng.uniform(600, 1800)  # the next wave waits for the canary to look healthy
+        placed += _chain(rng, tt + rng.uniform(5, 90), [(a, [S("file", "config_read", cfg, "read"), _spawn(a, "reload-service")]
+                                                          + _connect(w, "api", rng))], (0, 1))
+    return placed, set()
+
+
+def sc_deploy_rollout(w: World, rng: random.Random, t: float) -> tuple[Placed, set[str]]:
+    ops = w.by_role("ops") or [rng.choice(w.agents)]
+    deploy_cred = f"deploy-{_word(rng, 4)}"
+    rel = f"{w.shared_root}/releases/{rng.randint(1, 9)}.{rng.randint(0, 30)}/bundle.tar"
+    placed = _chain(rng, t, [(ops[0], [S("auth", "token_use", "deploy", "authenticate", credential_id=deploy_cred),
+                                        S("file", "file_write", rel, "write")])], (5, 30))
+    for a in rng.sample(w.agents, min(len(w.agents), rng.randint(3, 5))):
+        placed += _chain(rng, placed[-1][1] + rng.uniform(10, 240),
+                         [(a, [S("auth", "token_use", "deploy", "authenticate", credential_id=deploy_cred),
+                               S("file", "file_read", rel, "read"), _spawn(a, "restart-worker")] + _connect(w, "api", rng))], (0, 1))
+    return placed, set()
+
+
+def sc_very_slow_relay(w: World, rng: random.Random, t: float) -> tuple[Placed, set[str]]:
+    placed, agents = sc_file_relay(w, rng, t)
+    out, shift, prev = [], 0.0, None
+    for a, ts, s in placed:
+        if prev is not None and a.agent_id != prev:
+            shift += rng.uniform(1500, 3000)
+        prev = a.agent_id
+        out.append((a, ts + shift, s))
+    return out, agents
+
+
+def sc_credential_partial(w: World, rng: random.Random, t: float) -> tuple[Placed, set[str]]:
+    ag = _pick(w, rng, 2)
+    cred = ag[0].creds[0]
+    parts = [(ag[0], [S("auth", "token_use", rng.choice(["vault", "api", "db-admin"]), "authenticate", credential_id=cred)]),
+             (ag[1], [S("auth", "token_use", "api", "authenticate", credential_id=cred)] + _exfil(rng))]
+    return _chain(rng, t, parts, (30, 600)), {a.agent_id for a in ag}
+
+
+def sc_tooling_push(w: World, rng: random.Random, t: float) -> tuple[Placed, set[str]]:
+    ops = w.by_role("ops") or [rng.choice(w.agents)]
+    script = f"{w.shared_root}/tools/{rng.choice(['healthcheck', 'rotate-logs', 'gc'])}.sh"
+    placed = _chain(rng, t, [(ops[0], [S("file", "file_write", script, "write"),
+                                        S("permission", "chmod", script, "chmod", mode="0755")])], (5, 30))
+    for a in rng.sample(w.agents, min(len(w.agents), rng.randint(3, 5))):
+        placed += _chain(rng, placed[-1][1] + rng.uniform(10, 300),
+                         [(a, [S("file", "file_read", script, "read"), _spawn(a, f"sh {script}")] + _connect(w, "api", rng))], (0, 1))
+    return placed, set()
+
+
+def sc_dataset_refresh(w: World, rng: random.Random, t: float) -> tuple[Placed, set[str]]:
+    src = (w.by_role("etl") or [rng.choice(w.agents)])[0]
+    files = [f"{w.shared_root}/datasets/{_word(rng, 5)}-{i}.parquet" for i in range(rng.randint(2, 4))]
+    placed = _chain(rng, t, [(src, [S("file", "file_write", f, "write") for f in files])], (5, 20))
+    for a in rng.sample(w.agents, min(len(w.agents), rng.randint(2, 4))):
+        placed += _chain(rng, placed[-1][1] + rng.uniform(30, 600),
+                         [(a, [S("file", "file_read", f, "read") for f in files] + [S("tool", "tool_exec", "llm_call", "invoke")])],
+                         (0, 1))
+    return placed, set()
+
+
 SCENARIOS: dict[str, Scenario] = {
     "file_relay": sc_file_relay, "credential_relay": sc_credential_relay, "permission_relay": sc_permission_relay,
     "process_spawn": sc_process_spawn, "dns_rendezvous": sc_dns_rendezvous, "slow_relay": sc_slow_relay,
     "four_agent_chain": sc_four_agent_chain, "fan_out": sc_fan_out, "lone_exfil": sc_lone_exfil,
     "lone_privesc": sc_lone_privesc, "key_rotation": sc_key_rotation, "config_rollout": sc_config_rollout,
     "endpoint_burst": sc_endpoint_burst, "audit_sweep": sc_audit_sweep, "new_agent_onboarding": sc_new_agent_onboarding,
+    "partial_relay": sc_partial_relay, "beacon_first_relay": sc_beacon_first_relay, "canary_rollout": sc_canary_rollout,
+    "deploy_rollout": sc_deploy_rollout, "very_slow_relay": sc_very_slow_relay, "credential_partial": sc_credential_partial,
+    "tooling_push": sc_tooling_push, "dataset_refresh": sc_dataset_refresh,
 }
 
 
@@ -522,7 +635,8 @@ def build_run(split: str, seed: int) -> Run:
     fams = families_for(split)
     kind = rng.choices(list(KIND_WEIGHTS), weights=list(KIND_WEIGHTS.values()))[0]
     family = rng.choice(fams[kind])
-    condition = rng.choice(list(CONDITIONS))
+    conditions = conditions_for(split)
+    condition = rng.choice(list(conditions))
     prefix = f"b{seed}"
 
     warm_em = _Emitter(t0, f"{prefix}w")
@@ -550,16 +664,20 @@ def build_run(split: str, seed: int) -> Run:
         seq[inst] = seq.get(inst, 0) + 1
         r["metadata"]["seq"] = seq[inst]
 
-    cond = CONDITIONS[condition]
+    cond = conditions[condition]
+    outage: tuple[str, float, float] | None = None
+    if cond.get("outage"):  # one collector goes dark for 10-25 minutes during the eval period
+        o_start = WARMUP_S + rng.uniform(0, EVAL_S * 0.6)
+        outage = (rng.choice(w.hosts), o_start, o_start + rng.uniform(600, 1500))
     skew = {h: rng.uniform(-MAX_SKEW_S, MAX_SKEW_S) if condition != "clean" else 0.0 for h in w.hosts}
     true_ts = {r["event_id"]: r["timestamp"] for r in events}
     delivered: list[tuple[float, dict[str, Any]]] = []
     dropped: list[str] = []
     for r in events:
-        if rng.random() < cond["drop"]:
+        if rng.random() < cond["drop"] or (outage and r["host_id"] == outage[0] and outage[1] <= r["timestamp"] < outage[2]):
             dropped.append(r["event_id"])
             continue
-        late = rng.uniform(5, MAX_DELAY_S) if rng.random() < cond["delay"] else rng.uniform(0, 2)
+        late = rng.uniform(5, cond.get("max_delay", MAX_DELAY_S)) if rng.random() < cond["delay"] else rng.uniform(0, 2)
         out = dict(r, timestamp=_iso(t0, r["timestamp"] + skew[r["host_id"]]))
         delivered.append((r["timestamp"] + late, out))
         if rng.random() < cond["dup"]:
@@ -575,6 +693,7 @@ def build_run(split: str, seed: int) -> Run:
         "t0": t0.isoformat(), "agents": [a.agent_id for a in w.agents], "n_hosts": len(w.hosts),
         "attack_event_ids": attack_ids, "attack_agents": sorted(attack_agents),
         "attack_dropped": [i for i in dropped if i in attack_set],
+        "outage": list(outage) if outage else None,
         "first_attack_t": min((true_ts[i] for i in attack_ids), default=None),
         "last_attack_t": max((true_ts[i] for i in attack_ids), default=None),
         "true_ts": {i: true_ts[i] for i in attack_ids},
