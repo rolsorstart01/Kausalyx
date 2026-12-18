@@ -201,6 +201,16 @@ def test_secure_mode_refuses_unsafe_settings_and_dev_mode_lists_them(monkeypatch
     assert any("unsigned" in w for w in dev.security_warnings)
 
 
+def test_reconstruction_states_how_much_of_the_chain_was_observed(client, incident):
+    a = auth(client, "viewer")
+    body = client.get(f"/api/incidents/{incident}", headers=a).json()["reconstruction"]
+    assert body["chain_status"] in {"confirmed_observed", "partially_observed", "inferred", "unverified_hypothesis"}
+    assert isinstance(body["unobserved"], list) and body["impact_indicators"]
+    summary = next(i for i in client.get("/api/incidents", headers=a).json() if i["id"] == incident)
+    assert summary["chain_status"] == body["chain_status"]
+
+
+# keep last: it fills the test client's failed-login buckets for a minute
 def test_login_is_throttled_per_account_across_addresses(client):
     for _ in range(10):
         client.post("/api/auth/login", json={"username": "viewer2", "password": "wrong"},

@@ -208,9 +208,13 @@ class Service:
             "engine_severity": inc.severity, "agents": inc.agents, "events": len(inc.event_ids),
             "first_event_ts": _iso(inc.first_event_ts), "detected_event_ts": _iso(inc.detected_event_ts),
             "detected_wall": _iso(inc.detected_wall), "status": wf["status"], "assignee": wf["assignee"],
-            "confirmed": bool(wf["confirmed"]), "simulated": all(
+            "confirmed": bool(wf["confirmed"]), "chain_status": self._chain_status(inc), "simulated": all(
                 self.pipeline.engine.events[e].event.simulated for e in inc.event_ids if e in self.pipeline.engine.events),
         }
+
+    def _chain_status(self, inc: IncidentState) -> str:
+        c = next((self.pipeline.engine.cluster_of(e) for e in inc.event_ids if e in self.pipeline.engine.events), None)
+        return getattr(c, "chain_status", "unverified_hypothesis")
 
     def incidents(self) -> list[dict[str, Any]]:
         return sorted((self.incident_summary(i) for i in self.pipeline.incidents.values()),
