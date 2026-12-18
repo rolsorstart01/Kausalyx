@@ -35,6 +35,18 @@
           "approve": {
             "title": "Approve",
             "type": "boolean"
+          },
+          "workload_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workload Id"
           }
         },
         "required": [

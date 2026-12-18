@@ -26,6 +26,18 @@ def hash_password(pw: str) -> str:
     return f"scrypt${_N}${_R}${_P}${salt.hex()}${dk.hex()}"
 
 
+_DUMMY_HASH: str | None = None
+
+
+def burn_password_check(pw: str) -> None:
+    """v1: same scrypt cost for an unknown user name as for a wrong password, so response time does not reveal
+    which user names exist."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password(secrets.token_hex(16))
+    check_password(pw, _DUMMY_HASH)
+
+
 def check_password(pw: str, stored: str) -> bool:
     try:
         _, n, r, p, salt, dk = stored.split("$")
@@ -75,9 +87,8 @@ def bootstrap_users(db: Database, data_dir: Path) -> None:
     if generated:
         path = data_dir / "initial-credentials.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("Generated on first start. Change these and delete this file.\n" + "\n".join(generated) + "\n")
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        # v1: created owner-only from the start (no window in which the file is world-readable)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("Generated on first start. Change these and delete this file.\n" + "\n".join(generated) + "\n")
         log.warning("Generated initial passwords for %d user(s); see %s", len(generated), path)

@@ -260,6 +260,10 @@ class Service:
         inst = e.metadata.get("collector_instance")
         if not inst:
             return
+        if str(inst) not in self.collectors and not self.db.one(
+                "SELECT 1 FROM audit_log WHERE action='collector_registered' AND target=?", (str(inst),)):
+            self.db.audit("system", "collector_registered", str(inst),
+                          {"source": e.source, "host_id": e.host_id, "integrity": e.integrity.value})
         c = self.collectors.setdefault(str(inst), {"instance": str(inst)})
         c.update(source=e.source, host_id=e.host_id, last_seen=e.ts, integrity=e.integrity.value)
         if e.event_type == "collector_heartbeat":

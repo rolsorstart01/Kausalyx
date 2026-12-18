@@ -94,7 +94,9 @@ def test_isolation_executes_on_simulated_workload_only_after_approval(client, in
     d = client.get(f"/api/incidents/{incident}", headers=n).json()
     wl = d["reconstruction"]["agents"][1]["workload_id"]
     req = client.post(f"/api/incidents/{incident}/isolation", json={"workload_id": wl, "reason": "contain"}, headers=n).json()
-    out = client.post(f"/api/isolation/{req['id']}/decision", json={"approve": True}, headers=a).json()
+    wrong = client.post(f"/api/isolation/{req['id']}/decision", json={"approve": True}, headers=a)
+    assert wrong.status_code == 409 and "restate" in wrong.json()["detail"]   # v1: approval restates the target
+    out = client.post(f"/api/isolation/{req['id']}/decision", json={"approve": True, "workload_id": wl}, headers=a).json()
     assert out["status"] == "executed" and "no real process" in out["result"]
 
 

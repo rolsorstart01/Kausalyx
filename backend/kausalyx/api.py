@@ -68,6 +68,8 @@ class IsolationBody(BaseModel):
 
 class DecisionBody(BaseModel):
     approve: bool
+    # v1: an approval must restate the workload being isolated, so an approver cannot approve the wrong request
+    workload_id: str | None = Field(default=None, max_length=128)
 
 
 class NotifyBody(BaseModel):
@@ -249,6 +251,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if len(buckets[0]) >= 5 or len(buckets[1]) >= 10:
             raise HTTPException(429, "too many failed attempts; wait a minute")
         row = svc().db.one("SELECT * FROM users WHERE username=?", (body.username,))
+        if not row:
+            auth.burn_password_check(body.password)
         if not row or not auth.check_password(body.password, row["pw_hash"]):
             for f in buckets:
                 f.append(time.time())
@@ -409,10 +413,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req = s.db.one("SELECT * FROM isolation_requests WHERE id=?", (rid,))
         if not req:
             raise HTTPException(404, "unknown request")
-        simulated = bool((s.db.one("SELECT MIN(simulated) s FROM events WHERE body LIKE ?",
-                                   (f'%"workload_id":"{req["workload_id"]}"%',)) or {}).get("s"))
+        evs = [se.event for se in s.pipeline.engine.events.values() if se.event.workload_id == req["workload_id"]]
+        simulated = bool(evs) and all(e.simulated for e in evs)
+        inc = s.pipeline.incidents.get(req["incident_id"])
+        still_involved = inc is not None and any(
+            s.pipeline.engine.events[e].event.workload_id == req["workload_id"] for e in inc.event_ids
+            if e in s.pipeline.engine.events)
         try:
-            out = s.workflow.decide_isolation(rid, u["username"], body.approve, simulated)
+            out = s.workflow.decide_isolation(rid, u["username"], body.approve, simulated,
+                                              restated=body.workload_id, still_involved=still_involved)
         except WorkflowError as exc:
             raise HTTPException(409, str(exc)) from None
         s.hub.publish({"type": "workflow", "incident_id": req["incident_id"]})

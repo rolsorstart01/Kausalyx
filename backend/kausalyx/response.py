@@ -100,9 +100,12 @@ def make_adapter(name: str, db: Database, data_dir: Path) -> IsolationAdapter:
     return NoAdapter()
 
 
+ISOLATION_REQUEST_TTL_S = float(os.getenv("KX_ISOLATION_REQUEST_TTL_S", "3600"))
+
+
 class Workflow:
-    def __init__(self, db: Database, adapter: IsolationAdapter):
-        self.db, self.adapter = db, adapter
+    def __init__(self, db: Database, adapter: IsolationAdapter, request_ttl_s: float = ISOLATION_REQUEST_TTL_S):
+        self.db, self.adapter, self.request_ttl_s = db, adapter, request_ttl_s
 
     def ensure(self, incident_id: str) -> dict[str, Any]:
         row = self.db.one("SELECT * FROM incidents WHERE id=?", (incident_id,))
@@ -163,15 +166,28 @@ class Workflow:
                                 confirmed=1)
 
     # ----------------------------------------------------------- isolation
+    def _expire_stale(self) -> None:
+        cutoff = time.time() - self.request_ttl_s
+        for r in self.db.all("SELECT id, incident_id FROM isolation_requests WHERE status='pending' AND requested_at < ?",
+                             (cutoff,)):
+            self.db.execute("UPDATE isolation_requests SET status='expired', result=? WHERE id=? AND status='pending'",
+                            (f"not decided within {self.request_ttl_s:.0f}s", r["id"]))
+            self.db.audit("system", "isolation_expired", r["incident_id"], {"request": r["id"]})
+
     def request_isolation(self, incident_id: str, actor: str, workload_id: str, reason: str) -> dict[str, Any]:
         self.ensure(incident_id)
+        self._expire_stale()
+        if self.db.one("SELECT 1 FROM isolation_requests WHERE workload_id=? AND status='pending'", (workload_id,)):
+            raise WorkflowError(f"an isolation request for {workload_id} is already pending")
         rid = f"ISO-{uuid.uuid4().hex[:8]}"
         self.db.execute("INSERT INTO isolation_requests(id, incident_id, workload_id, requested_by, requested_at, reason)"
                         " VALUES (?,?,?,?,?,?)", (rid, incident_id, workload_id, actor, time.time(), reason[:500]))
         self.db.audit(actor, "isolation_requested", incident_id, {"request": rid, "workload": workload_id, "reason": reason})
         return self.db.one("SELECT * FROM isolation_requests WHERE id=?", (rid,)) or {}
 
-    def decide_isolation(self, request_id: str, actor: str, approve: bool, simulated: bool) -> dict[str, Any]:
+    def decide_isolation(self, request_id: str, actor: str, approve: bool, simulated: bool,
+                         restated: str | None = None, still_involved: bool = True) -> dict[str, Any]:
+        self._expire_stale()
         req = self.db.one("SELECT * FROM isolation_requests WHERE id=?", (request_id,))
         if not req:
             raise WorkflowError("unknown isolation request")
@@ -179,6 +195,10 @@ class Workflow:
             raise WorkflowError(f"request already {req['status']}")
         if req["requested_by"] == actor:
             raise WorkflowError("two-person rule: the requester cannot approve or reject their own request")
+        if approve and restated != req["workload_id"]:
+            raise WorkflowError("to approve, restate the workload id being isolated (workload_id)")
+        if approve and not still_involved:
+            raise WorkflowError("the workload is no longer part of this incident; reject and request again if needed")
         status, result = "rejected", "rejected by approver"
         if approve:
             ok, result = self.adapter.isolate(req["workload_id"], simulated)
