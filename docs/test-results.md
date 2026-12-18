@@ -4,13 +4,14 @@ All numbers come from `docs/results/evaluation.json` and `docs/results/lab.json`
 
 ## Automated tests
 
-**v0.2 (2026-12-18, branch `claude/v0.2-reproducible-benchmark-latency`):** `backend/` → **75 passed**, `benchmark/tests` → **24 passed** (99 in total), run in a Linux container with Python 3.13. There is no CI workflow. The suite at v0.1 (`main` 16b8d11) was 65 + 3.
+**v0.2 (2026-12-18, branch `claude/v0.2-reproducible-benchmark-latency`):** `backend/` → **89 passed**, `benchmark/tests` → **24 passed** (113 in total; 75 + 24 at the v0.2 freeze), run in a Linux container with Python 3.13. There is no CI workflow. The suite at v0.1 (`main` 16b8d11) was 65 + 3.
 - *Added in v0.2:*
   - stage profiler is off by default and changes no output;
   - a late-delivered event is related within its own time window;
   - incremental cluster aggregates equal a full pass;
   - a quiet host's events leave the collector within 2 s;
   - security regression: secure-mode default, ingest token and rate limit, engine-config bound and viewer refusal, old config loads, container hardening;
+  - temporal direction: no relationship points backwards in event time under late delivery, mixed order, duplicates and ±20 s clock skew; a DNS answer given after a connection does not explain it;
   - 21 kxeval benchmark tests (see [benchmark-v3.md](benchmark-v3.md)).
 
 *The section below is the earlier record.*

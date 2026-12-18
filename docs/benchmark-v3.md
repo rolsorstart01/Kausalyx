@@ -103,9 +103,13 @@ The definitions are printed in every report (`score.py` docstring).
 
 1. Run dev and val for the v0.1 detector (`450a722d`, `main` before this work) and for each candidate change.
 2. Accept a detector change only if dev and val show no loss of recall or precision, or if the change is output-identical (checked with `tools/equivalence_check.py`).
-3. Freeze the v0.2 detector (git tag `detector-freeze-v0.2`).
+3. Freeze the v0.2 detector. The freeze is commit `bd8155b` (detector hash `2da3b0ae88f69320`). A tag `detector-freeze-v0.2` was created locally, but its push was refused, so it does not exist on the remote; the ledger note that names it refers to that commit.
 4. Run `test` once each for v0.1, v0.2 and the original frozen detector (`benchmark/frozen`). Report all three as they come out. Make no detector change after seeing `test`; any bug found is reported, not fixed, in this release.
 
 ## Changes after the first test run
 
-(none yet)
+**2026-12-18, temporal-direction fix (requested in review of PR #2).**
+- *What changed:* the correlation engine now orients every relationship by event time. Before, a late-arriving event could be linked as the *target* of a partner that happened after it. Such edges got full strength, because a negative time gap was not decayed. A DNS answer given after a connection could also "explain" that connection.
+- *Detector hash:* `2da3b0ae88f69320` → `a3892b4cf2c1fe8c`.
+- *Evaluation:* dev and val only. **The test split was not re-run**, because it is already consumed. The test figures in the v0.2 reports describe the freeze commit `bd8155b`, not this fix.
+- Outcomes are in [results/v0.2-benchmark-report.md](results/v0.2-benchmark-report.md#change-after-the-test-run-temporal-direction-fix).

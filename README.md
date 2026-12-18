@@ -92,7 +92,7 @@ Each `--agent name=substring` rule matches a process by name or command line, an
 
 ```powershell
 cd backend
-python -m pytest -q                 # 75 tests: API, auth, correlation, analyst failure modes, real host collector, security regression
+python -m pytest -q                 # 89 tests: API, auth, correlation, analyst failure modes, real host collector, security regression
 python -m kausalyx.training         # refit the anomaly baseline
 python -m kausalyx.evaluation       # in-repo scenario evaluation -> docs/results/evaluation.md
 python -m kausalyx.lab              # real processes + audit-hook collector -> docs/results/lab.json
@@ -111,11 +111,11 @@ python -m kxbench.analyst_eval heldout --model llama3.2:latest   # live analyst 
 
 | | Recall | False-positive rate | Precision | F1 | Latency median / p95 |
 |---|---|---|---|---|---|
-| Kausalyx v0.2 (= v0.1) | 0.801 (173/216) | 0.095 (64/672) | 0.730 | 0.764 | 213 s / 2730 s |
+| Kausalyx v0.2 at freeze bd8155b (= v0.1) | 0.801 (173/216) | 0.095 (64/672) | 0.730 | 0.764 | 213 s / 2730 s |
 | Original detector (frozen) | 0.602 (130/216) | 0.137 (92/672) | 0.586 | 0.594 | 151 s / 1715 s |
 | Single-event baseline | 0.301 | 0.628 | 0.134 | 0.185 | — |
 
-Latency is mostly the attack's own pace. Once a chain's defining evidence has arrived, v0.2 raises within 0 s (median) and 16 s (p95). The original looks faster only because it misses most slow chains. v0.2 changes no detection outcome: it fixes late-event correlation and makes large clusters about 6× cheaper to process.
+Latency is mostly the attack's own pace. Once a chain's defining evidence has arrived, v0.2 raises within 0 s (median) and 16 s (p95). The original looks faster only because it misses most slow chains. On test, v0.2 changes no detection outcome compared with v0.1: it fixes late-event correlation and makes large clusters about 6× cheaper to process. A later fix that orients every relationship forward in event time was evaluated on dev and val only (one fewer false positive on dev, one fewer detection on val). It was not run on the already-used test split.
 
 **Previous: v2 fresh final split (2026-12-18).** 400 runs on new seeds, including four families never seen during development, with lossy, out-of-order, very late and collector-outage delivery. Run once per detector after freezing. Full write-up: [docs/results/post-validation-report.md](docs/results/post-validation-report.md).
 
