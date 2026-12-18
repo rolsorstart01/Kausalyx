@@ -11,11 +11,11 @@ T0 = datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc)
 _n = 0
 
 
-def ev(agent, etype, resource, t, cat="file", **meta):
+def ev(agent, etype, resource, t, cat="file", host="h1", **meta):
     global _n
     _n += 1
     raw = {"event_id": f"t{_n}", "timestamp": (T0 + timedelta(seconds=t)).isoformat(), "agent_id": agent,
-           "workload_id": f"w-{agent}", "sandbox_id": f"s-{agent}", "host_id": "h1", "category": cat,
+           "workload_id": f"w-{agent}", "sandbox_id": f"s-{agent}", "host_id": host, "category": cat,
            "event_type": etype, "resource": resource, "action": etype, "source": "test",
            "metadata": {"role": agent, **meta}}
     res = Normaliser(allow_replay=True).normalise(raw)
@@ -294,10 +294,20 @@ def test_only_a_future_dns_answer_gives_no_link(engine):
 
 
 def test_dns_answer_within_clock_skew_still_links(engine):
-    """Hosts disagree by up to skew_s: an answer stamped 20 s after the connection still counts."""
-    engine.ingest(ev("a", "dns_query", "skew.example.net", 120, cat="dns", resolved=["198.51.100.11"]))
+    """Hosts disagree by up to skew_s: an answer stamped 20 s after a connection on another host still counts,
+    is marked order_uncertain, and decays on the size of the gap (not clamped to full strength)."""
+    engine.ingest(ev("a", "dns_query", "skew.example.net", 120, cat="dns", host="h2", resolved=["198.51.100.11"]))
     _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.11:443", 100, cat="network", bytes_out=5000))
-    assert [r for r in rels if r.rule == "dns_resolution"]
+    dns = [r for r in rels if r.rule == "dns_resolution"]
+    assert dns and dict(dns[0].evidence)["order_uncertain"] is True
+    assert dns[0].strength < 0.6  # base weight 0.6, decayed by |dt| = 20 s
+
+
+def test_same_host_shares_a_clock_so_no_skew_tolerance(engine):
+    """On one host, a DNS answer stamped 20 s after the connection cannot explain it."""
+    engine.ingest(ev("a", "dns_query", "skew2.example.net", 120, cat="dns", resolved=["198.51.100.12"]))
+    _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.12:443", 100, cat="network", bytes_out=5000))
+    assert not [r for r in rels if r.rule == "dns_resolution"]
 
 
 def test_late_step_follows_its_predecessor_in_event_time(engine):

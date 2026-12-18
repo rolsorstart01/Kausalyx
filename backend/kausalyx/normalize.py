@@ -79,12 +79,17 @@ class NormaliseResult:
     status: str  # accepted | duplicate | rejected
     reason: str = ""
     derived: list[Event] = field(default_factory=list)  # e.g. telemetry-gap meta events
+    content_hash: str | None = None
 
 
 class Normaliser:
-    def __init__(self, collector_keys: dict[str, bytes] | None = None, allow_replay: bool = False):
+    def __init__(self, collector_keys: dict[str, bytes] | None = None, allow_replay: bool = False,
+                 known: Callable[[str, str], str | None] | None = None):
         self.collector_keys = collector_keys or {}
         self.allow_replay = allow_replay
+        # Optional authoritative duplicate check (the service passes a lookup against stored events), used when
+        # the bounded in-memory memory below does not know an id or content hash.
+        self.known = known
         self._seen_ids: OrderedDict[str, None] = OrderedDict()
         self._seen_hashes: OrderedDict[str, None] = OrderedDict()
         self.sequences = SequenceLedger()  # outstanding numbers per stream; late arrivals fill them
@@ -133,11 +138,13 @@ class Normaliser:
         h = integrity.content_hash(data | {"timestamp": event.timestamp.isoformat()})
         if h in self._seen_hashes:
             return NormaliseResult(None, "duplicate", "identical content already ingested")
+        if self.known is not None and (why := self.known(event.event_id, h)):
+            return NormaliseResult(None, "duplicate", why)
         self._remember(self._seen_ids, event.event_id)
         self._remember(self._seen_hashes, h)
 
         derived = self._sequence_check(event, simulated)
-        return NormaliseResult(event, "accepted", derived=derived)
+        return NormaliseResult(event, "accepted", derived=derived, content_hash=h)
 
     def _sequence_check(self, event: Event, simulated: bool) -> list[Event]:
         """Collectors number their events; a jump means telemetry was lost."""

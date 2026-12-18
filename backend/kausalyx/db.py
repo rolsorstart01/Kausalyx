@@ -81,7 +81,21 @@ class Database:
         return True, None
 
     def iter_events(self) -> Iterator[dict[str, Any]]:
+        """Stored events in the order they were accepted (v1: arrival order, not timestamp order, so a restart
+        rebuilds exactly the clusters and incident ids the live engine had)."""
         with self.lock:
-            rows = self.conn.execute("SELECT body FROM events ORDER BY ts").fetchall()
+            rows = self.conn.execute("SELECT body FROM events ORDER BY ingest_seq").fetchall()
         for r in rows:
             yield json.loads(r[0])
+
+    def next_ingest_seq(self) -> int:
+        r = self.one("SELECT COALESCE(MAX(ingest_seq), 0) AS n FROM events")
+        return int(r["n"] if r else 0) + 1
+
+    def known_event(self, event_id: str, content_hash: str | None) -> str | None:
+        """Authoritative duplicate check against stored events (the normaliser's memory is bounded)."""
+        if self.one("SELECT 1 FROM events WHERE event_id=?", (event_id,)):
+            return "event_id already ingested"
+        if content_hash and self.one("SELECT 1 FROM events WHERE content_hash=?", (content_hash,)):
+            return "identical content already ingested"
+        return None

@@ -91,7 +91,9 @@ class Service:
     def rebuild(self) -> None:
         """Fresh pipeline from current config, then replay stored events."""
         self.pipeline = Pipeline(self.baseline, EngineConfig.from_dict(self.db.get_config("engine", {})),
-                                 self.policies(), self.settings.collector_keys, allow_replay=self.settings.allow_replay)
+                                 self.policies(), self.settings.collector_keys, allow_replay=self.settings.allow_replay,
+                                 known=self.db.known_event)
+        self._seq = self.db.next_ingest_seq()
         n = 0
         for body in self.db.iter_events():
             ev = Event.model_validate(body)
@@ -168,9 +170,12 @@ class Service:
         for se in res.scored:
             e = se.event
             self._track_collector(e)
-            self.db.execute("INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?)",
+            self.db.execute("INSERT OR IGNORE INTO events(event_id, ts, agent_id, host_id, category, severity, anomaly, "
+                            "notable, simulated, body, ingest_seq, content_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                             (e.event_id, e.ts, e.agent_id, e.host_id, e.category.value, se.severity.label,
-                             se.anomaly, int(se.notable), int(e.simulated), e.model_dump_json()))
+                             se.anomaly, int(se.notable), int(e.simulated), e.model_dump_json(), self._seq,
+                             res.content_hashes.get(e.event_id)))
+            self._seq += 1
             self.hub.publish({"type": "event", "event": event_view(se)})
         for inc in {i.id: i for i in res.incidents_changed}.values():
             self.workflow.ensure(inc.id)

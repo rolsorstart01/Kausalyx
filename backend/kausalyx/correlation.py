@@ -42,7 +42,8 @@ class EngineConfig:
     handoff_tau_s: float = 1800.0    # staged files can sit longer
     notable_anomaly: float = 0.995   # anomaly percentile that makes an event notable
     min_edge: float = 0.20           # weakest relationship kept
-    skew_s: float = 30.0             # clock skew tolerated when ordering two events
+    skew_s: float = 30.0             # clock skew tolerated when ordering two events from different hosts
+    same_host_skew_s: float = 1.0    # events on one host share a clock: only timestamp granularity is tolerated
     suspect_score: float = 0.60      # cluster score for a provisional incident
     related_score: float = 0.35
     min_progression: int = 3         # distinct ordered stages for "coordinated"
@@ -203,9 +204,13 @@ class _UnionFind:
 
 
 def _decay(dt: float, tau: float) -> float:
-    """Time decay of a relationship; `dt` is the target's event time minus the source's.
-    Negative gaps (within clock skew) count as simultaneous."""
-    return math.exp(-max(dt, 0.0) / tau)
+    """Time decay of a relationship on the size of the gap between the two event times.
+
+    v1: a negative gap (allowed only within clock skew, see `_rel`) decays like a positive gap of the same
+    size. It used to be clamped to zero, which gave such edges the rule's full weight: more than the same
+    gap in the expected order would get.
+    """
+    return math.exp(-abs(dt) / tau)
 
 
 def _bigrams(seq: tuple[str, ...]) -> set[tuple[str, str]]:
@@ -249,7 +254,12 @@ class CorrelationEngine:
 
     # ------------------------------------------------------------------ public
     def ingest(self, e: Event) -> tuple[ScoredEvent, list[Relationship], Cluster | None]:
-        """Process one event. Returns its scores, new relationships and its cluster (if any)."""
+        """Process one event. Returns its scores, new relationships and its cluster (if any).
+
+        Idempotent by event id: a second delivery of an id already processed changes nothing (v1; it used to
+        be indexed and related a second time once the normaliser's duplicate memory had forgotten it)."""
+        if e.event_id in self.events:
+            return self.events[e.event_id], [], self.cluster_of(e.event_id)
         tm = self.timings
         t0 = time.perf_counter() if tm is not None else 0.0
         se = self._score(e)
@@ -368,30 +378,38 @@ class CorrelationEngine:
             self.idx_ppid[f"{e.host_id}:{ppid}"].append(e.event_id)
         self.idx_agent[e.agent_id].append(e.event_id)
 
+    def _skew(self, a: Event, b: Event) -> float:
+        """Clock skew tolerated between two events: their hosts' clocks may differ, one host's clock does not."""
+        return self.cfg.same_host_skew_s if a.host_id == b.host_id else self.cfg.skew_s
+
     def _rel(self, a: ScoredEvent, b: ScoredEvent, rule: str, base: float, basis: str, tau: float,
              **evidence: Any) -> Relationship | None:
+        """Relationship a -> b. Callers orient every edge forward in event time; a negative gap is allowed only
+        for directional rules whose order the clock skew cannot settle, and is then marked `order_uncertain`."""
         dt = b.event.ts - a.event.ts
-        # Edges are oriented by event time, so a gap below -skew_s is left only by structural rules
-        # (process lineage). It decays on its size rather than getting full strength.
-        strength = base * _decay(abs(dt) if dt < -self.cfg.skew_s else dt, tau)
+        if dt < -self._skew(a.event, b.event) - 1e-9:
+            return None  # never a backwards edge beyond the tolerated skew
+        strength = base * _decay(dt, tau)
         if strength < self.cfg.min_edge:
             return None
-        return Relationship(a.event.event_id, b.event.event_id, rule, strength, basis,
-                            tuple(sorted((evidence | {"dt_seconds": round(dt, 3)}).items())))
+        ev = evidence | {"dt_seconds": round(dt, 3)}
+        if dt < 0:
+            ev["order_uncertain"] = True
+        return Relationship(a.event.event_id, b.event.event_id, rule, strength, basis, tuple(sorted(ev.items())))
 
-    def _in_time_order(self, a: ScoredEvent, b: ScoredEvent) -> tuple[ScoredEvent, ScoredEvent]:
-        """(earlier, later) by event time; within `skew_s` the given order stands.
-
-        Candidates are looked up by the new event's own time window, and a late arrival can have
-        partners that happened after it. Every directed relationship must point forward in event
-        time, whatever the arrival order.
-        """
-        return (a, b) if a.event.ts <= b.event.ts + self.cfg.skew_s else (b, a)
+    @staticmethod
+    def _in_time_order(a: ScoredEvent, b: ScoredEvent) -> tuple[ScoredEvent, ScoredEvent]:
+        """(earlier, later) strictly by event time (ties keep the given order). Used by symmetric rules, so an
+        edge never points backwards whatever the arrival order."""
+        return (a, b) if a.event.ts <= b.event.ts else (b, a)
 
     def _not_after(self, cands: list[ScoredEvent], e: Event) -> list[ScoredEvent]:
-        """Candidates that did not happen after `e` (beyond clock skew)."""
-        limit = e.ts + self.cfg.skew_s
-        return [x for x in cands if x.event.ts <= limit]
+        """Candidates that did not happen after `e` beyond the clock skew between their hosts."""
+        return [x for x in cands if x.event.ts <= e.ts + self._skew(x.event, e)]
+
+    def _may_precede(self, a: ScoredEvent, b: ScoredEvent) -> bool:
+        """True if `a` can have happened before `b` given the clock skew between their hosts."""
+        return a.event.ts <= b.event.ts + self._skew(a.event, b.event)
 
     def _relate(self, b: ScoredEvent) -> list[Relationship]:
         e = b.event
@@ -411,8 +429,16 @@ class CorrelationEngine:
             if ae.agent_id == e.agent_id or not (a.notable or b.notable):
                 continue
             near = abs(e.ts - ae.ts) <= cfg.window_s
-            # Orient by event time, not arrival: a delayed write must still link to the read it enabled.
+            # Directional rules are oriented by meaning (writer -> reader, permission change -> use) and kept only
+            # if that order is possible given the clock skew between the two hosts; symmetric co-access rules are
+            # oriented strictly by event time. Arrival order never decides direction.
             w, r = self._in_time_order(a, b)
+            for x, y in ((a, b), (b, a)):
+                if ((x.event.event_type in WRITE_TYPES and y.event.event_type in READ_TYPES)
+                        or (x.event.category == Category.PERMISSION and y.event.category != Category.PERMISSION)):
+                    if self._may_precede(x, y):
+                        w, r = x, y
+                    break
             if w.event.event_type in WRITE_TYPES and r.event.event_type in READ_TYPES:
                 # A handoff between roles that normally exchange this family of files is routine.
                 expected = 0.25 + 0.75 * r.rarity
@@ -477,18 +503,29 @@ class CorrelationEngine:
         for parent, child in pairs:
             pe, ce = parent.event, child.event
             if pe.sandbox_id != ce.sandbox_id or pe.agent_id != ce.agent_id:
-                keep(self._rel(parent, child, "process_lineage", 0.9, "observed", cfg.identity_tau_s,
-                               ppid=ce.metadata.get("ppid"),
+                # The process relationship is structural, but the edge joins two *events*: it points forward in
+                # event time, and the evidence says which side is the parent process (v1; it used to point from
+                # parent to child even when the parent's event came later).
+                x, y = self._in_time_order(parent, child)
+                keep(self._rel(x, y, "process_lineage", 0.9, "observed", cfg.identity_tau_s,
+                               ppid=ce.metadata.get("ppid"), parent_event=pe.event_id, child_event=ce.event_id,
                                detail=f"process in {ce.sandbox_id} is a child of pid {ce.metadata.get('ppid')} "
                                       f"from {pe.sandbox_id}"))
         # 5. same agent's notable steps form its own chain
         if b.notable:
-            prev = [x for x in self._not_after(self._candidates(self.idx_agent, e.agent_id, ref_ts=e.ts), e)
-                    if x.notable]
+            mine = [x for x in self._candidates(self.idx_agent, e.agent_id, ref_ts=e.ts) if x.notable]
+            prev = self._not_after(mine, e)
             if prev:
                 a = max(prev, key=lambda x: x.event.ts)  # latest by event time, not by arrival
                 keep(self._rel(a, b, "followed", 0.5, "observed", 300.0,
                                detail=f"next notable step by {e.agent_id}"))
+            # Late arrival: the agent's next notable step may already be here. Link forward to it (v1); before,
+            # a late event could only become the target of a `followed` edge, never its source.
+            nxt = [x for x in mine if x.event.ts > e.ts + self._skew(x.event, e)]
+            if nxt:
+                c = min(nxt, key=lambda x: x.event.ts)
+                keep(self._rel(b, c, "followed", 0.5, "observed", 300.0, delivery="late_source",
+                               detail=f"next notable step by {e.agent_id} (this step arrived after it)"))
         # 6. similar action sequences on different agents (inferred)
         if b.notable and len(b.seq_tokens) >= 3:
             mine = _bigrams(b.seq_tokens)

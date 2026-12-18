@@ -41,13 +41,14 @@ class IngestResult:
     scored: list[ScoredEvent] = field(default_factory=list)
     incidents_changed: list[IncidentState] = field(default_factory=list)
     incidents_created: list[str] = field(default_factory=list)
+    content_hashes: dict[str, str] = field(default_factory=dict)  # event id -> content hash (normalised events only)
 
 
 class Pipeline:
     def __init__(self, baseline: Baseline, config: EngineConfig | None = None,
                  policies: dict[str, SandboxPolicy] | None = None, collector_keys: dict[str, bytes] | None = None,
-                 allow_replay: bool = False, silence_s: float = 240.0):
-        self.normaliser = Normaliser(collector_keys, allow_replay=allow_replay)
+                 allow_replay: bool = False, silence_s: float = 240.0, known=None):
+        self.normaliser = Normaliser(collector_keys, allow_replay=allow_replay, known=known)
         self.engine = CorrelationEngine(baseline, config, policies)
         self.silence_s = silence_s
         self.incidents: dict[str, IncidentState] = {}
@@ -77,6 +78,8 @@ class Pipeline:
         if res.event is None:
             return IngestResult(res.status, res.reason)
         out = IngestResult("accepted")
+        if res.content_hash:
+            out.content_hashes[res.event.event_id] = res.content_hash
         for ev in [*res.derived, res.event, *self._watchdog(res.event)]:
             self._process(ev, out)
         return out
