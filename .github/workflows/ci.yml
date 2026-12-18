@@ -72,6 +72,30 @@ jobs:
           python -m kausalyx.admin openapi --out "$RUNNER_TEMP/openapi.json"
           diff -q "$RUNNER_TEMP/openapi.json" ../docs/v1/openapi.json
 
+  # The whole backend suite, including test_hostwatch.py (a real child process, file writes and a socket,
+  # observed by the collector), on GitHub-hosted Windows and macOS VMs. This exercises the collectors on
+  # those operating systems in a CI VM; it is not a substitute for a run on a real workstation or server.
+  backend-other-os:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r backend/requirements-dev.txt
+      - name: Backend tests
+        working-directory: backend
+        run: python -m pytest -q -rs
+
   benchmark:
     runs-on: ubuntu-latest
     timeout-minutes: 30
