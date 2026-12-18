@@ -1,0 +1,37 @@
+heldout-100021 | credential_relay | lossy_out_of_order | split across clusters; best cluster has one agent
+heldout-100024 | dns_rendezvous | lossy | best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100027 | process_spawn | lossy | best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100031 | dns_rendezvous | lossy | best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100040 | permission_relay | lossy | best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100055 | slow_relay | clean | split across clusters; best cluster has one agent
+heldout-100058 | slow_relay | out_of_order | split across clusters; best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100079 | file_relay | lossy_out_of_order | split across clusters; best cluster has one agent
+heldout-100080 | slow_relay | out_of_order | split across clusters; best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100093 | dns_rendezvous | clean | best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100096 | process_spawn | lossy_out_of_order | split across clusters; best cluster has one agent
+heldout-100101 | slow_relay | clean | split across clusters; best cluster has one agent
+heldout-100105 | dns_rendezvous | lossy | best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100107 | file_relay | out_of_order | split across clusters; best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100152 | credential_relay | clean | split across clusters; best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100170 | credential_relay | out_of_order | split across clusters; best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100182 | slow_relay | lossy_out_of_order | split across clusters; best cluster has one agent
+heldout-100193 | dns_rendezvous | out_of_order | best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100213 | file_relay | lossy_out_of_order | split across clusters; best cluster has one agent
+heldout-100218 | credential_relay | clean | split across clusters; best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100243 | file_relay | lossy_out_of_order | split across clusters; best cluster has 2 stages in kill-chain order (needs 3)
+heldout-100247 | slow_relay | clean | split across clusters; best cluster has one agent
+heldout-100265 | slow_relay | out_of_order | split across clusters; best cluster has one agent
+[
+ [
+  "split across clusters; best cluster has one agent",
+  9
+ ],
+ [
+  "best cluster has 2 stages in kill-chain order (needs 3)",
+  7
+ ],
+ [
+  "split across clusters; best cluster has 2 stages in kill-chain order (needs 3)",
+  7
+ ]
+]

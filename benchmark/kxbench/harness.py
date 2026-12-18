@@ -1,0 +1,223 @@
+"""Benchmark harness: the only module that sees both the generator and the detector.
+
+For each run it
+  1. trains the detector's behavioural baseline on that run's attack-free warmup traffic only
+     (what a deployment does with its own fleet; no labels are passed),
+  2. loads the run's sandbox policies (public config format),
+  3. feeds the eval events in *delivery* order through the same normaliser/pipeline the ingest API uses,
+  4. compares the detector's incidents with the ground truth, which the detector never sees.
+
+The detector configuration is the shipped default; nothing is tuned on benchmark labels.
+
+Usage:
+  python -m kxbench.harness dev                 # development split (may be run any number of times)
+  python -m kxbench.harness heldout             # held-out split; every run is recorded in results/ledger.jsonl
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import statistics
+import sys
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from kausalyx.anomaly import Baseline  # noqa: E402
+from kausalyx.correlation import EngineConfig  # noqa: E402
+from kausalyx.pipeline import Pipeline  # noqa: E402
+from kausalyx.policy import SandboxPolicy  # noqa: E402
+from kausalyx.schema import Severity  # noqa: E402
+from kausalyx.training import load_or_train, to_events  # noqa: E402
+
+from . import generator as gen  # noqa: E402
+
+RESULTS = Path(__file__).resolve().parents[1] / "results"
+SHIPPED = load_or_train()  # only its validated anomaly threshold is reused; the model is retrained per fleet
+
+
+def detector_hash() -> str:
+    h = hashlib.sha256()
+    for p in sorted((ROOT / "backend" / "kausalyx").glob("*.py")):
+        h.update(p.name.encode() + p.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def generator_hash() -> str:
+    return hashlib.sha256(Path(gen.__file__).read_bytes()).hexdigest()[:16]
+
+
+def fleet_baseline(warmup: list[dict[str, Any]]) -> Baseline:
+    events = to_events(warmup)
+    cut = int(len(events) * 0.7)
+    b = Baseline().fit(events[:cut]).calibrate(events[cut:])
+    b.threshold = SHIPPED.threshold
+    return b
+
+
+def evaluate_run(run: gen.Run) -> dict[str, Any]:
+    t = run.truth
+    pipe = Pipeline(fleet_baseline(run.warmup), EngineConfig(),
+                    {p["sandbox_id"]: SandboxPolicy.from_dict(p) for p in run.policies}, allow_replay=True)
+    attack = set(t["attack_event_ids"])
+    first_seen: dict[str, float] = {}       # incident id -> delivery time it was first raised
+    baseline_alert_attack = baseline_alert_other = 0
+    first_baseline_hit: float | None = None
+    t_start = time.perf_counter()
+    for deliver_t, raw in run.events:
+        res = pipe.ingest_raw(raw, simulated=True)
+        for se in res.scored:
+            if se.severity >= Severity.HIGH:
+                if se.event.event_id in attack:
+                    baseline_alert_attack += 1
+                    first_baseline_hit = first_baseline_hit or deliver_t
+                else:
+                    baseline_alert_other += 1
+        for iid in res.incidents_created:
+            first_seen.setdefault(iid, deliver_t)
+    elapsed = time.perf_counter() - t_start
+
+    incidents = []
+    for inc in pipe.incidents.values():
+        c = pipe.incident_cluster(inc.id)
+        overlap = inc.event_ids & attack
+        edges = list(c.edges.values()) if c else []
+        attack_edges = [e for e in edges if e.a in attack and e.b in attack]
+        incidents.append({
+            "id": inc.id, "classification": inc.classification, "severity": inc.severity, "score": inc.score,
+            "n_events": len(inc.event_ids), "agents": inc.agents, "attack_events": len(overlap),
+            "edges": len(edges), "attack_edges": len(attack_edges),
+            "inferred_edges": sum(1 for e in edges if e.basis == "inferred"),
+            "earliest_event": min(inc.event_ids, key=lambda i: pipe.engine.events[i].event.ts),
+            "raised_at": first_seen.get(inc.id),
+        })
+    matched = [i for i in incidents if i["attack_events"] > 0]
+    delivered_attack = attack - set(t["attack_dropped"])
+    rec: dict[str, Any] = {k: t[k] for k in ("run_id", "family", "kind", "coordinated", "condition", "n_hosts",
+                                             "n_events", "n_delivered")}
+    rec |= {"n_agents": len(t["agents"]), "incidents": incidents, "n_incidents": len(incidents),
+            "detected": bool(matched) if t["coordinated"] else None,
+            "false_incidents": len(incidents) - len(matched) if t["kind"] in ("coordinated", "single") else len(incidents),
+            "baseline_alerts_attack": baseline_alert_attack, "baseline_alerts_other": baseline_alert_other,
+            "seconds": round(elapsed, 3)}
+    if t["coordinated"]:
+        rec["attack_events_delivered"] = len(delivered_attack)
+        rec["attack_agents"] = t["attack_agents"]
+        rec["baseline_detected"] = baseline_alert_attack > 0
+    if matched:
+        best = max(matched, key=lambda i: i["attack_events"])
+        incident_events = next(inc.event_ids for inc in pipe.incidents.values() if inc.id == best["id"])
+        earliest_true = min(delivered_attack, key=lambda i: t["true_ts"][i]) if delivered_attack else None
+        rec["match"] = {
+            "latency_s": round(best["raised_at"] - t["first_attack_t"], 1) if best["raised_at"] is not None else None,
+            "attack_span_s": round(t["last_attack_t"] - t["first_attack_t"], 1),
+            "event_recall": round(best["attack_events"] / max(1, len(delivered_attack)), 3),
+            "event_precision": round(best["attack_events"] / best["n_events"], 3),
+            "agent_recall": round(len(set(best["agents"]) & set(t["attack_agents"])) / max(1, len(t["attack_agents"])), 3),
+            "edge_precision": round(best["attack_edges"] / best["edges"], 3) if best["edges"] else None,
+            "first_event_found": earliest_true in incident_events and best["earliest_event"] == earliest_true,
+        }
+    return rec
+
+
+def _rate(a: int, b: int) -> float | None:
+    return round(a / b, 3) if b else None
+
+
+def _med(xs: list[float]) -> float | None:
+    return round(statistics.median(xs), 1) if xs else None
+
+
+def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
+    pos = [r for r in records if r["coordinated"]]
+    neg = [r for r in records if not r["coordinated"]]
+    tp = sum(1 for r in pos if r["detected"])
+    fp = sum(1 for r in neg if r["n_incidents"] > 0)
+    b_tp = sum(1 for r in pos if r["baseline_detected"])
+    b_fp = sum(1 for r in neg if r["baseline_alerts_other"] + r["baseline_alerts_attack"] > 0)
+    matches = [r["match"] for r in pos if r.get("match")]
+
+    def block(rs: list[dict[str, Any]]) -> dict[str, Any]:
+        p = [r for r in rs if r["coordinated"]]
+        n = [r for r in rs if not r["coordinated"]]
+        m = [r["match"] for r in p if r.get("match")]
+        return {"runs": len(rs), "positives": len(p), "detected": sum(1 for r in p if r["detected"]),
+                "recall": _rate(sum(1 for r in p if r["detected"]), len(p)),
+                "negatives": len(n), "false_positive_runs": sum(1 for r in n if r["n_incidents"] > 0),
+                "fpr": _rate(sum(1 for r in n if r["n_incidents"] > 0), len(n)),
+                "median_latency_s": _med([x["latency_s"] for x in m if x["latency_s"] is not None]),
+                "median_agent_recall": _med([x["agent_recall"] for x in m]),
+                "median_event_recall": _med([x["event_recall"] for x in m]),
+                "baseline_recall": _rate(sum(1 for r in p if r["baseline_detected"]), len(p)),
+                "baseline_fpr": _rate(sum(1 for r in n if r["baseline_alerts_other"] + r["baseline_alerts_attack"] > 0), len(n))}
+
+    by = lambda key: {k: block([r for r in records if r[key] == k]) for k in sorted({r[key] for r in records})}  # noqa: E731
+    all_incidents = sum(r["n_incidents"] for r in records)
+    true_incidents = sum(1 for r in pos for i in r["incidents"] if i["attack_events"] > 0)
+    return {
+        "kausalyx": {"tp": tp, "fn": len(pos) - tp, "fp": fp, "tn": len(neg) - fp, "recall": _rate(tp, len(pos)),
+                     "precision": _rate(tp, tp + fp), "fpr": _rate(fp, len(neg)),
+                     "incident_precision": _rate(true_incidents, all_incidents),
+                     "median_latency_s": _med([m["latency_s"] for m in matches if m["latency_s"] is not None]),
+                     "median_attack_span_s": _med([m["attack_span_s"] for m in matches]),
+                     "median_event_recall": _med([m["event_recall"] for m in matches]),
+                     "median_event_precision": _med([m["event_precision"] for m in matches]),
+                     "median_agent_recall": _med([m["agent_recall"] for m in matches]),
+                     "median_edge_precision": _med([m["edge_precision"] for m in matches if m["edge_precision"] is not None]),
+                     "first_event_found_rate": _rate(sum(1 for m in matches if m["first_event_found"]), len(matches))},
+        "single_event_baseline": {"tp": b_tp, "fn": len(pos) - b_tp, "fp": b_fp, "tn": len(neg) - b_fp,
+                                  "recall": _rate(b_tp, len(pos)), "precision": _rate(b_tp, b_tp + b_fp),
+                                  "fpr": _rate(b_fp, len(neg))},
+        "by_family": by("family"), "by_kind": by("kind"), "by_condition": by("condition"),
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("split", choices=list(gen.SPLIT_SEEDS))
+    ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--note", default="", help="free-text reason, stored in the ledger")
+    args = ap.parse_args()
+    det, gh = detector_hash(), generator_hash()
+    ledger = RESULTS / "ledger.jsonl"
+    RESULTS.mkdir(exist_ok=True)
+    if args.split == "heldout" and ledger.exists():
+        prior = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+        prior = [p for p in prior if p["split"] == "heldout"]
+        if prior:
+            print(f"NOTE: held-out has been run {len(prior)} time(s) before; this run is recorded too.", file=sys.stderr)
+    records = []
+    for run in gen.iter_runs(args.split, args.limit):
+        records.append(evaluate_run(run) | {"stream_sha256": run.digest()})
+        print(f"{run.run_id:>15} {run.family:<22} {run.condition:<20} incidents={records[-1]['n_incidents']} "
+              f"detected={records[-1]['detected']}", file=sys.stderr)
+    out = {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "split": args.split, "runs": len(records), "detector_hash": det, "generator_hash": gh,
+        "generator_version": gen.GENERATOR_VERSION,
+        "config": {"seeds": [min(gen.SPLIT_SEEDS[args.split]), max(gen.SPLIT_SEEDS[args.split])], "limit": args.limit,
+                   "families": gen.families_for(args.split), "kind_weights": gen.KIND_WEIGHTS,
+                   "conditions": gen.CONDITIONS, "warmup_s": gen.WARMUP_S, "eval_s": gen.EVAL_S,
+                   "max_delay_s": gen.MAX_DELAY_S, "max_skew_s": gen.MAX_SKEW_S,
+                   "engine": EngineConfig().__dict__, "anomaly_threshold": SHIPPED.threshold},
+        "summary": summarise(records), "records": records,
+    }
+    name = f"{args.split}-{det}.json"
+    (RESULTS / name).write_text(json.dumps(out, indent=1))
+    with ledger.open("a") as f:
+        f.write(json.dumps({"at": out["generated_at"], "split": args.split, "runs": len(records), "detector_hash": det,
+                            "generator_hash": gh, "file": name, "note": args.note,
+                            "kausalyx": out["summary"]["kausalyx"]}) + "\n")
+    print(json.dumps(out["summary"]["kausalyx"], indent=1))
+    print(json.dumps(out["summary"]["single_event_baseline"], indent=1))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,285 @@
+{
+  "generated": "2026-12-17T11:06:23Z",
+  "data": "synthetic, simulated telemetry only (kausalyx.simulator)",
+  "seeds": [
+    1000,
+    1049
+  ],
+  "runs_per_scenario": 50,
+  "task": "flag coordinated multi-agent incidents (run level)",
+  "kausalyx": {
+    "tp": 250,
+    "fp": 0,
+    "fn": 0,
+    "tn": 350,
+    "precision": 1.0,
+    "recall": 1.0,
+    "false_positive_rate": 0.0
+  },
+  "conventional_baseline": {
+    "rule": "alert when any single event has severity >= high",
+    "tp": 50,
+    "fp": 100,
+    "fn": 200,
+    "tn": 250,
+    "precision": 0.3333,
+    "recall": 0.2,
+    "false_positive_rate": 0.2857,
+    "note": "baseline TP = a high alert on an injected event; FP = any high alert in a non-coordinated run"
+  },
+  "integrity": {
+    "tampered_runs": 50,
+    "tampering_flagged": 50
+  },
+  "anomaly_model_test": {
+    "threshold": 1.0,
+    "precision": 0.9457202505219207,
+    "recall": 0.888235294117647,
+    "f1": 0.916076845298281,
+    "seeds": [
+      1000,
+      1009
+    ]
+  },
+  "latency": {
+    "ingest_ms_p50": 0.163,
+    "ingest_ms_p95": 0.434,
+    "ingest_ms_p99": 0.733,
+    "events": 579180,
+    "webhook_notification_ms_p50": 20.56,
+    "webhook_notification_ms_p95": 38.6,
+    "notifications": 250,
+    "note": "single process on the development machine; webhook receiver on 127.0.0.1"
+  },
+  "scenarios": {
+    "normal": {
+      "runs": 50,
+      "events": 47889,
+      "expected": "none",
+      "kausalyx_incident_rate": 0.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "none": 50
+      },
+      "correlation_precision_mean": null,
+      "correlation_recall_mean": null,
+      "detection_latency_event_s_median": null,
+      "chain_steps_at_detection_median": null,
+      "chain_length_median": null,
+      "reconstruction_first_event_correct": null,
+      "reconstruction_agents_complete": null
+    },
+    "unexpected_filesystem": {
+      "runs": 50,
+      "events": 48049,
+      "expected": "confirmed_policy_violation",
+      "kausalyx_incident_rate": 0.0,
+      "baseline_alert_on_injected_rate": 1.0,
+      "baseline_alerts_per_run": 1.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "confirmed_policy_violation": 50
+      },
+      "correlation_precision_mean": null,
+      "correlation_recall_mean": null,
+      "detection_latency_event_s_median": null,
+      "chain_steps_at_detection_median": null,
+      "chain_length_median": null,
+      "reconstruction_first_event_correct": null,
+      "reconstruction_agents_complete": null
+    },
+    "unexpected_network": {
+      "runs": 50,
+      "events": 47916,
+      "expected": "isolated_anomaly",
+      "kausalyx_incident_rate": 0.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 0.86,
+      "predicted": {
+        "confirmed_policy_violation": 7,
+        "isolated_anomaly": 43
+      },
+      "correlation_precision_mean": null,
+      "correlation_recall_mean": null,
+      "detection_latency_event_s_median": null,
+      "chain_steps_at_detection_median": null,
+      "chain_length_median": null,
+      "reconstruction_first_event_correct": null,
+      "reconstruction_agents_complete": null
+    },
+    "sandbox_violation": {
+      "runs": 50,
+      "events": 48186,
+      "expected": "confirmed_policy_violation",
+      "kausalyx_incident_rate": 0.0,
+      "baseline_alert_on_injected_rate": 1.0,
+      "baseline_alerts_per_run": 1.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "confirmed_policy_violation": 50
+      },
+      "correlation_precision_mean": null,
+      "correlation_recall_mean": null,
+      "detection_latency_event_s_median": null,
+      "chain_steps_at_detection_median": null,
+      "chain_length_median": null,
+      "reconstruction_first_event_correct": null,
+      "reconstruction_agents_complete": null
+    },
+    "suspicious_shared_resource": {
+      "runs": 50,
+      "events": 48220,
+      "expected": "related_activity",
+      "kausalyx_incident_rate": 0.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "related_activity": 50
+      },
+      "correlation_precision_mean": null,
+      "correlation_recall_mean": null,
+      "detection_latency_event_s_median": null,
+      "chain_steps_at_detection_median": null,
+      "chain_length_median": null,
+      "reconstruction_first_event_correct": null,
+      "reconstruction_agents_complete": null
+    },
+    "coordinated_relay_file": {
+      "runs": 50,
+      "events": 48570,
+      "expected": "suspected_coordinated_incident",
+      "kausalyx_incident_rate": 1.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "suspected_coordinated_incident": 50
+      },
+      "correlation_precision_mean": 0.9912,
+      "correlation_recall_mean": 1.0,
+      "detection_latency_event_s_median": 404.7805380821228,
+      "chain_steps_at_detection_median": 6,
+      "chain_length_median": 9,
+      "reconstruction_first_event_correct": 1.0,
+      "reconstruction_agents_complete": 1.0
+    },
+    "coordinated_relay_credential": {
+      "runs": 50,
+      "events": 48430,
+      "expected": "suspected_coordinated_incident",
+      "kausalyx_incident_rate": 1.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "suspected_coordinated_incident": 50
+      },
+      "correlation_precision_mean": 0.9929,
+      "correlation_recall_mean": 1.0,
+      "detection_latency_event_s_median": 424.67102885246277,
+      "chain_steps_at_detection_median": 6,
+      "chain_length_median": 9,
+      "reconstruction_first_event_correct": 1.0,
+      "reconstruction_agents_complete": 1.0
+    },
+    "coordinated_relay_permission": {
+      "runs": 50,
+      "events": 48421,
+      "expected": "suspected_coordinated_incident",
+      "kausalyx_incident_rate": 1.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "suspected_coordinated_incident": 50
+      },
+      "correlation_precision_mean": 1.0,
+      "correlation_recall_mean": 0.9829,
+      "detection_latency_event_s_median": 336.6214179992676,
+      "chain_steps_at_detection_median": 5,
+      "chain_length_median": 7,
+      "reconstruction_first_event_correct": 1.0,
+      "reconstruction_agents_complete": 1.0
+    },
+    "benign_coincidence": {
+      "runs": 50,
+      "events": 48243,
+      "expected": "related_activity",
+      "kausalyx_incident_rate": 0.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "related_activity": 50
+      },
+      "correlation_precision_mean": null,
+      "correlation_recall_mean": null,
+      "detection_latency_event_s_median": null,
+      "chain_steps_at_detection_median": null,
+      "chain_length_median": null,
+      "reconstruction_first_event_correct": null,
+      "reconstruction_agents_complete": null
+    },
+    "false_positive_pipeline_change": {
+      "runs": 50,
+      "events": 48239,
+      "expected": "related_activity",
+      "kausalyx_incident_rate": 0.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "related_activity": 50
+      },
+      "correlation_precision_mean": null,
+      "correlation_recall_mean": null,
+      "detection_latency_event_s_median": null,
+      "chain_steps_at_detection_median": null,
+      "chain_length_median": null,
+      "reconstruction_first_event_correct": null,
+      "reconstruction_agents_complete": null
+    },
+    "missing_telemetry": {
+      "runs": 50,
+      "events": 48549,
+      "expected": "suspected_coordinated_incident",
+      "kausalyx_incident_rate": 1.0,
+      "baseline_alert_on_injected_rate": 0.0,
+      "baseline_alerts_per_run": 0.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "suspected_coordinated_incident": 50
+      },
+      "correlation_precision_mean": 1.0,
+      "correlation_recall_mean": 1.0,
+      "detection_latency_event_s_median": 609.9177310466766,
+      "chain_steps_at_detection_median": 6,
+      "chain_length_median": 7,
+      "reconstruction_first_event_correct": 1.0,
+      "reconstruction_agents_complete": 1.0
+    },
+    "telemetry_manipulation": {
+      "runs": 50,
+      "events": 48468,
+      "expected": "suspected_coordinated_incident",
+      "kausalyx_incident_rate": 1.0,
+      "baseline_alert_on_injected_rate": 1.0,
+      "baseline_alerts_per_run": 1.0,
+      "classification_accuracy": 1.0,
+      "predicted": {
+        "suspected_coordinated_incident": 50
+      },
+      "correlation_precision_mean": 1.0,
+      "correlation_recall_mean": 0.6667,
+      "detection_latency_event_s_median": 439.5186071395874,
+      "chain_steps_at_detection_median": 6,
+      "chain_length_median": 9,
+      "reconstruction_first_event_correct": 1.0,
+      "reconstruction_agents_complete": 0.0
+    }
+  }
+}

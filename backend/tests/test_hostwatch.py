@@ -1,0 +1,66 @@
+"""hostwatch against real OS activity: a child "agent" process spawns a process, writes a file, opens a socket."""
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from kausalyx.hostwatch import CAPABILITIES, HostWatch
+from kausalyx.normalize import Normaliser
+
+AGENT = """
+import socket, subprocess, sys, time
+time.sleep(1.5)
+subprocess.run([sys.executable, "-c", "import time; time.sleep(2.5)"])
+open(sys.argv[1] + "/report.txt", "w").write("x")
+s = socket.create_connection(("127.0.0.1", int(sys.argv[2]))); time.sleep(2.5); s.close()
+"""
+
+
+@pytest.fixture
+def sink():
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen()
+    threading.Thread(target=srv.accept, daemon=True).start()  # one connection is all the agent makes
+    yield srv.getsockname()[1]
+    srv.close()
+
+
+def test_hostwatch_observes_real_agent_activity(tmp_path, sink):
+    watched = tmp_path / "kxagent"
+    watched.mkdir()
+    cfg = tmp_path / "sandbox.yaml"
+    cfg.write_text("network: deny\n")
+    events = []
+    hw = HostWatch(["kxagent=kxagent-marker"], [str(watched)], [str(cfg)], events.append, key=b"k" * 16,
+                   interval=0.2, heartbeat_s=60)
+    stop = threading.Event()
+    t = threading.Thread(target=hw.run, args=(stop,), daemon=True)
+    t.start()
+    agent = subprocess.Popen([sys.executable, "-c", AGENT, str(watched), str(sink), "kxagent-marker"])
+    agent.wait(timeout=30)
+    cfg.write_text("network: allow\n")
+    time.sleep(1.0)
+    stop.set()
+    t.join(5)
+
+    kinds = {(e["agent_id"], e["event_type"]) for e in events}
+    assert ("kxagent", "process_start") in kinds          # the grandchild, attributed through ancestry
+    assert ("kxagent", "file_create") in kinds
+    assert ("kxagent", "net_connect") in kinds
+    assert any(e["event_type"] == "sandbox_config_change" for e in events)
+    beat = next(e for e in events if e["event_type"] == "collector_heartbeat")
+    assert beat["metadata"]["capabilities"]["dns_query"].startswith("not observed")
+    # the spawned process's ancestry reaches the agent we started (Windows venv launchers add one hop)
+    starts = [e for e in events if e["event_type"] == "process_start"]
+    assert any(any(a.startswith(f"{agent.pid}:") for a in e["metadata"]["ancestry"]) for e in starts)
+    # every event is valid, signed and sequenced for the server
+    norm = Normaliser({"hostwatch": b"k" * 16}, allow_replay=True)
+    results = [norm.normalise(e) for e in events]
+    assert all(r.status == "accepted" and r.event.integrity.value == "verified" for r in results), \
+        [r.reason for r in results if r.status != "accepted"]
+    assert [e["metadata"]["seq"] for e in events] == list(range(1, len(events) + 1))
+    assert set(CAPABILITIES) >= {"process_start", "net_connect", "dns_query", "file_read"}

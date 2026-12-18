@@ -1,0 +1,130 @@
+# Kausalyx
+
+**Find the chain behind the signal.** Cross-agent security incident reconstruction for fleets of AI agents.
+
+Each step an agent takes can look harmless on its own: a config read, a file write, a chmod, an outbound request. Single-event monitoring stays quiet. Kausalyx correlates telemetry *across* agents, builds an evidence-backed incident graph, and reconstructs what happened. Every statement it makes is labelled as an observed fact, an inferred relationship, a hypothesis or an unknown.
+
+Kausalyx is not a SIEM, a prompt-injection detector or a chatbot. It does not predict attacks, and it never claims intent. Only a human can confirm an incident.
+
+> **Honesty note.** The demo runs on **simulated telemetry**.
+>
+> - **Independent benchmark.** A separately written benchmark generator, which never imports the detector, puts held-out recall at **0.775** and the false-positive rate at **0.116**. It misses about a quarter of coordinated chains, and it flags about a quarter of benign multi-agent changes.
+> - **Host collector.** `hostwatch` is real and observes real processes, connections and files, but it is poll-based and cannot see DNS or file reads.
+>
+> Nothing here shows that Kausalyx detects real-world attacks. See [docs/limitations.md](docs/limitations.md) and [docs/results/benchmark-report.md](docs/results/benchmark-report.md).
+
+![Incident graph](docs/screenshots/04-graph.png)
+
+## What it does
+
+| Layer | What it is | Where |
+|---|---|---|
+| Telemetry | Versioned event schema, validation, dedup, timestamp checks, per-source HMAC integrity, sequence-gap detection | `schema.py`, `normalize.py`, `integrity.py` |
+| Real collectors | Out-of-process host collector (psutil: process ancestry, connections, file changes, config changes, container lifecycle; signed, sequenced, heartbeats that declare what it cannot see). Also a PEP 578 audit hook for the lab | `hostwatch.py`, `collector.py`, `lab.py` |
+| 1. Rules | Deterministic sandbox and policy findings | `policy.py` |
+| 2. Anomaly model | Per-role bigram sequence model with train / calibration / validation / test splits | `anomaly.py`, `training.py` |
+| Correlation | Ten explainable relationship rules, union-find clusters, scored and placed on an escalation ladder | `correlation.py` |
+| Reconstruction | Answers nine questions, each statement tagged with its basis | `reconstruct.py` |
+| 3. Analyst | Optional LLM: Ollama, or any OpenAI-compatible server. It sees only the verified reconstruction, with telemetry fenced as untrusted data. Its output is schema-validated and labelled untrusted, and it is rejected if it cites unknown evidence or names an agent outside the incident. A deterministic fallback keeps everything working offline | `analyst.py` |
+| Response | Assign, escalate, confirm, notify, and isolation that needs a configured adapter plus a second approver. Hash-chained audit log | `response.py`, `db.py` |
+| Alerting | In-app, email (SMTP), webhook. A delivery is reported only as the provider acknowledged it | `alerting.py` |
+| Web app | React + Vite + TypeScript, no Tailwind, live over WebSocket | `frontend/` |
+
+The escalation ladder runs: isolated anomaly → related activity → policy violation → suspected coordinated incident → confirmed security incident. The software can reach "suspected" at most. "Confirmed security incident" needs a human with the admin role.
+
+## Quick start (local)
+
+Requirements: Python 3.11+, Node 20+.
+
+```powershell
+cd frontend; npm ci; npm run build; cd ..
+cd backend; pip install -r requirements-dev.txt
+$env:KX_JWT_SECRET = python -c "import secrets; print(secrets.token_hex(32))"
+$env:KX_ISOLATION_ADAPTER = "simulated"
+python -m uvicorn --factory kausalyx.api:create_app --port 8000
+```
+
+Open http://127.0.0.1:8000. On first start, passwords for `admin`, `analyst` and `viewer` are generated and written to `backend/data/initial-credentials.txt`. To choose them yourself, set `KX_ADMIN_PASSWORD` and the matching variables before the first start. Then, in **Command Centre**, pick a scenario and press **Run scenario**.
+
+Every setting is in [.env.example](.env.example). Secrets only come from environment variables; none are hardcoded.
+
+### Frontend dev server
+
+```powershell
+cd frontend; npm run dev
+```
+
+Vite proxies `/api` to port 8000.
+
+## Docker
+
+```powershell
+copy .env.example .env   # set KX_JWT_SECRET (32+ chars) and KX_INGEST_TOKEN; Compose refuses to start without the secret
+docker compose up --build
+```
+
+The app runs on http://127.0.0.1:8000. Set `KX_PORT` to use another port. Mailpit, a local test inbox for email alerts, is at http://127.0.0.1:8025; nothing leaves the machine.
+
+**What the app container gets:**
+- runs as uid 10001;
+- read-only root filesystem;
+- every Linux capability dropped;
+- `no-new-privileges`;
+- no Docker socket;
+- writable only at `/data` (a named volume) and `/tmp` (tmpfs);
+- a health check on `/api/health`, and a graceful stop on SIGTERM.
+
+Tested on Docker 29.10.1: health check, persistence across restart, clean stop and zero effective capabilities. The analyst reaches a model server on the host through `host.docker.internal`.
+
+## Real host collector
+
+```powershell
+$env:KX_HOSTWATCH_KEY = "<random key>"; $env:KX_INGEST_TOKEN = "<same as server>"
+# on the server: KX_COLLECTOR_KEYS=hostwatch=<same key>
+python -m kausalyx.hostwatch --url http://127.0.0.1:8000 --agent "planner=planner_agent.py" --agent "coder=coder_agent" --watch C:\agents\work --config C:\agents\sandbox.json
+```
+
+Each `--agent name=substring` rule matches a process by name or command line, and child processes inherit the agent. The collector runs outside the agents, signs and sequences every event, and sends a heartbeat that says what it cannot observe. Collector status (reporting, stale or silent, and lost events) is on the Agent Fleet page.
+
+## Tests, evaluation, lab
+
+```powershell
+cd backend
+python -m pytest -q                 # 42 tests: API, auth, correlation, analyst failure modes, real host collector
+python -m kausalyx.training         # refit the anomaly baseline
+python -m kausalyx.evaluation       # in-repo scenario evaluation -> docs/results/evaluation.md
+python -m kausalyx.lab              # real processes + audit-hook collector -> docs/results/lab.json
+cd ..\benchmark
+python -m pytest -q tests           # benchmark independence checks
+python -m kxbench.harness dev       # independent benchmark, dev split
+python -m kxbench.analyst_eval heldout --model llama3.2:latest   # live analyst evaluation (needs Ollama)
+```
+
+## Results
+
+**Independent benchmark: the headline numbers.** 300 held-out runs. The generator is separately written and never imports the detector, and 9 of its families were never used during development. Fleets are new each run, and delivery is lossy and out of order.
+
+| | Recall | False-positive rate | Precision |
+|---|---|---|---|
+| Kausalyx | 0.775 (79/102) | 0.116 (23/198) | 0.775 |
+| Single-event baseline | 0.186 | 0.717 | 0.118 |
+
+- **Weak spots:**
+  - slow chains (slow_relay recall 0.30);
+  - benign config rollouts (73% raise an incident);
+  - late detection (median 207 s after the first attack event).
+- **Full report:** [docs/results/benchmark-report.md](docs/results/benchmark-report.md). The held-out split was run once on a frozen detector.
+
+The older in-repo evaluation ([docs/results/evaluation.md](docs/results/evaluation.md)) uses scenarios written alongside the detector. Its near-perfect scores show the logic works as designed, not that it generalises.
+
+## Docs
+
+- [Architecture](docs/architecture.md)
+- [Correlation algorithm](docs/correlation.md)
+- [Model training and evaluation](docs/model.md)
+- [Threat model](docs/threat-model.md)
+- [Independent benchmark report](docs/results/benchmark-report.md) and [analyst evaluation](docs/results/analyst-evaluation.md)
+- [Known limitations](docs/limitations.md)
+- [Test results](docs/test-results.md)
+- [Devpost description](docs/devpost.md) and [demo script](docs/demo-script.md)
+- Screenshots: [docs/screenshots/](docs/screenshots/)
