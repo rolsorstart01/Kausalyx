@@ -25,7 +25,7 @@ from .correlation import EngineConfig
 from .policy import SandboxPolicy
 from .reports import executive_report, technical_report
 from .response import WorkflowError
-from .service import Service
+from .service import Service, StoreMixError
 
 log = logging.getLogger("kausalyx.api")
 EVAL_DIR = Path(__file__).resolve().parents[2] / "docs" / "results"
@@ -43,7 +43,9 @@ class IngestBody(BaseModel):
 
 
 class StatusBody(BaseModel):
-    status: Literal["open", "investigating", "contained", "closed"]
+    # "confirmed" is set through POST /api/incidents/{id}/confirm (admin, verification note)
+    status: Literal["new", "investigating", "benign", "resolved", "reopened"]
+    note: str = Field(default="", max_length=1000)
 
 
 class AssignBody(BaseModel):
@@ -66,6 +68,8 @@ class IsolationBody(BaseModel):
 
 class DecisionBody(BaseModel):
     approve: bool
+    # v1: an approval must restate the workload being isolated, so an approver cannot approve the wrong request
+    workload_id: str | None = Field(default=None, max_length=128)
 
 
 class NotifyBody(BaseModel):
@@ -77,6 +81,10 @@ class DemoBody(BaseModel):
     seed: int = Field(default=7, ge=0, le=1_000_000)
     speed: float = Field(default=60.0, ge=1.0, le=2000.0)
     reset: bool = True
+
+
+class RetentionBody(BaseModel):
+    days: float = Field(ge=1, le=3650)
 
 
 class UserBody(BaseModel):
@@ -95,6 +103,73 @@ class Destination(BaseModel):
     enabled: bool = True
 
 
+RATE_TABLE_MAX = 10_000
+
+
+def rate_window(table: dict[str, deque[float]], key: str, span: float = 60.0) -> deque[float]:
+    """The key's hits within `span` seconds. v1: tables are bounded; past RATE_TABLE_MAX keys, idle keys are dropped
+    and then the oldest-inserted ones, so a flood of distinct addresses or user names cannot grow memory without
+    limit (the cost is forgetting some throttling state under such a flood)."""
+    now = time.time()
+    if len(table) > RATE_TABLE_MAX:
+        for k in [k for k, q in table.items() if not q or q[-1] < now - span]:
+            del table[k]
+        while len(table) > RATE_TABLE_MAX:
+            del table[next(iter(table))]
+    q = table[key]
+    while q and q[0] < now - span:
+        q.popleft()
+    return q
+
+
+class BodyLimit:
+    """v1: refuse request bodies above `limit` bytes with 413, before they are parsed.
+
+    Pure ASGI. A declared Content-Length above the limit is refused up front. Otherwise the body is read here
+    (counting, so a chunked or under-declared body cannot pass the limit) and handed on in one message; at most
+    `limit` bytes are ever buffered."""
+
+    def __init__(self, app: Any, limit: int) -> None:
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            return await self.app(scope, receive, send)
+        msg = f"request body larger than {self.limit} bytes (KX_MAX_BODY_BYTES)"
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None and not declared.isdigit():
+            return await self._reject(send, 400, "invalid content-length")
+        if declared is not None and int(declared) > self.limit:
+            return await self._reject(send, 413, msg)
+        body = bytearray()
+        while True:
+            m = await receive()
+            if m["type"] == "http.disconnect":
+                return
+            body += m.get("body", b"")
+            if len(body) > self.limit:
+                return await self._reject(send, 413, msg)
+            if not m.get("more_body"):
+                break
+        done = False
+
+        async def replay() -> dict:
+            nonlocal done
+            if not done:
+                done = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+    @staticmethod
+    async def _reject(send: Any, status: int, detail: str) -> None:
+        body = json.dumps({"detail": detail}).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
 # ------------------------------------------------------------------ app factory
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
@@ -108,13 +183,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for w in settings.security_warnings:
             log.warning("security: %s", w)
         state["svc"] = svc
+        svc.hub.bind(asyncio.get_running_loop())
         worker = asyncio.create_task(svc.notification_worker())
         yield
         worker.cancel()
         if svc.demo_task:
             svc.demo_task.cancel()
 
-    app = FastAPI(title="Kausalyx", version=__version__, lifespan=lifespan)
+    secure = settings.mode == "secure"
+    # v1: interactive API docs are off in secure mode; the OpenAPI document is exported with kausalyx.admin openapi
+    app = FastAPI(title="Kausalyx", version=__version__, lifespan=lifespan,
+                  docs_url=None if secure else "/api/docs", redoc_url=None,
+                  openapi_url=None if secure else "/api/openapi.json")
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def storage_error(request: Request, exc: sqlite3.OperationalError) -> JSONResponse:
+        # disk full, locked or unreadable database: say so without echoing SQL or paths
+        log.error("storage error on %s: %s", request.url.path, exc)
+        return JSONResponse({"detail": "storage unavailable; the request was not stored"}, status_code=503)
+    app.add_middleware(BodyLimit, limit=settings.max_body_bytes)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False,
                        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["authorization", "content-type"])
 
@@ -154,18 +241,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     failures: dict[str, deque[float]] = defaultdict(deque)
     ingest_hits: dict[str, deque[float]] = defaultdict(deque)
 
+
     # -------------------------------------------------------------- auth
     @app.post("/api/auth/login")
     def login(body: Login, request: Request) -> dict[str, Any]:
         ip = request.client.host if request.client else "?"
         # Throttle per address and per account, so spreading guesses over many addresses does not help.
-        buckets = [failures[f"ip:{ip}"], failures[f"user:{body.username.lower()}"]]
-        for f in buckets:
-            while f and f[0] < time.time() - 60:
-                f.popleft()
+        buckets = [rate_window(failures, f"ip:{ip}"), rate_window(failures, f"user:{body.username.lower()}")]
         if len(buckets[0]) >= 5 or len(buckets[1]) >= 10:
             raise HTTPException(429, "too many failed attempts; wait a minute")
         row = svc().db.one("SELECT * FROM users WHERE username=?", (body.username,))
+        if not row:
+            auth.burn_password_check(body.password)
         if not row or not auth.check_password(body.password, row["pw_hash"]):
             for f in buckets:
                 f.append(time.time())
@@ -188,9 +275,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def ingest(body: IngestBody, request: Request,
                x_kausalyx_ingest_token: str | None = Header(default=None)) -> dict[str, Any]:
         ip = request.client.host if request.client else "?"
-        hits = ingest_hits[ip]
-        while hits and hits[0] < time.time() - 60:
-            hits.popleft()
+        hits = rate_window(ingest_hits, ip)
         if len(hits) >= settings.ingest_rate_per_min:
             raise HTTPException(429, "ingest rate limit exceeded; batch events or slow down")
         hits.append(time.time())
@@ -198,7 +283,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not settings.ingest_token or not x_kausalyx_ingest_token or not hmac.compare_digest(
                 settings.ingest_token, x_kausalyx_ingest_token):
             raise HTTPException(401, "invalid ingest token")
-        return svc().ingest(body.events, body.format, simulated=False)
+        if svc().store_holds(simulated=True):
+            # v1: demo and live data never share a store, so a simulated chain can never be read as a real one
+            raise HTTPException(409, "this event store holds simulated demo data; live telemetry is refused until "
+                                     "an operator empties it (python -m kausalyx.admin clear-demo) or the collector "
+                                     "is pointed at a separate instance")
+        try:
+            return svc().ingest(body.events, body.format, simulated=False)
+        except StoreMixError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     # -------------------------------------------------------------- read views
     @app.get("/api/overview")
@@ -213,12 +306,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def events(agent: str | None = None, category: str | None = None, min_severity: str | None = None,
                notable: bool | None = None, q: str | None = Query(default=None, max_length=100),
                limit: int = Query(default=200, ge=1, le=1000), before: float | None = None,
+               before_seq: int | None = None, after: float | None = None,
                _: Any = Depends(r_viewer)) -> list[dict[str, Any]]:
-        return svc().events(agent, category, min_severity, notable, q, limit, before)
+        """Newest first. Page with before=<ts of the last row> and before_seq=<its arrival> so events that share a
+        timestamp are not skipped; after= bounds the time range from below."""
+        return svc().events(agent, category, min_severity, notable, q, limit, before, before_seq, after)
 
     @app.get("/api/incidents")
-    def incidents(_: Any = Depends(r_viewer)) -> list[dict[str, Any]]:
-        return svc().incidents()
+    def incidents(status: str | None = Query(default=None, max_length=20), limit: int = Query(default=500, ge=1, le=5000),
+                  offset: int = Query(default=0, ge=0), _: Any = Depends(r_viewer)) -> list[dict[str, Any]]:
+        rows = svc().incidents()
+        if status:
+            rows = [r for r in rows if r["status"] == status]
+        return rows[offset:offset + limit]
 
     def _found(fn, *a):  # noqa: ANN001, ANN202
         try:
@@ -274,7 +374,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/incidents/{iid}/status")
     def set_status(iid: str, body: StatusBody, u: dict[str, Any] = Depends(r_analyst)) -> dict[str, Any]:
         _found(svc()._inc, iid)
-        return _act(svc().workflow.set_status, iid, u["username"], body.status)
+        return _act(svc().workflow.set_status, iid, u["username"], body.status, body.note)
+
+    @app.get("/api/incidents/{iid}/history")
+    def status_history(iid: str, u: dict[str, Any] = Depends(r_viewer)) -> list[dict[str, Any]]:
+        _found(svc()._inc, iid)
+        return svc().workflow.history(iid)
 
     @app.post("/api/incidents/{iid}/assign")
     def assign(iid: str, body: AssignBody, u: dict[str, Any] = Depends(r_analyst)) -> dict[str, Any]:
@@ -285,8 +390,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def escalate(iid: str, body: EscalateBody, u: dict[str, Any] = Depends(r_analyst)) -> dict[str, Any]:
         _found(svc()._inc, iid)
         out = _act(svc().workflow.escalate, iid, u["username"], body.severity, body.note)
-        if svc().notify_queue is not None:
-            svc().notify_queue.put_nowait((iid, f"escalated to {body.severity} by {u['username']}"))
+        svc().enqueue_notification(iid, f"escalated to {body.severity} by {u['username']}")
         return out
 
     @app.post("/api/incidents/{iid}/confirm")
@@ -317,10 +421,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req = s.db.one("SELECT * FROM isolation_requests WHERE id=?", (rid,))
         if not req:
             raise HTTPException(404, "unknown request")
-        simulated = bool((s.db.one("SELECT MIN(simulated) s FROM events WHERE body LIKE ?",
-                                   (f'%"workload_id":"{req["workload_id"]}"%',)) or {}).get("s"))
+        evs = [se.event for se in s.pipeline.engine.events.values() if se.event.workload_id == req["workload_id"]]
+        simulated = bool(evs) and all(e.simulated for e in evs)
+        inc = s.pipeline.incidents.get(req["incident_id"])
+        still_involved = inc is not None and any(
+            s.pipeline.engine.events[e].event.workload_id == req["workload_id"] for e in inc.event_ids
+            if e in s.pipeline.engine.events)
         try:
-            out = s.workflow.decide_isolation(rid, u["username"], body.approve, simulated)
+            out = s.workflow.decide_isolation(rid, u["username"], body.approve, simulated,
+                                              restated=body.workload_id, still_involved=still_involved)
         except WorkflowError as exc:
             raise HTTPException(409, str(exc)) from None
         s.hub.publish({"type": "workflow", "incident_id": req["incident_id"]})
@@ -383,6 +492,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         svc().db.audit(u["username"], "config_destinations", None, [d.model_dump() for d in body])
         return {"ok": True}
 
+    # -------------------------------------------------------------- data management (admin, v1)
+    @app.post("/api/admin/backup")
+    def admin_backup(u: dict[str, Any] = Depends(r_admin)) -> dict[str, Any]:
+        dest = svc().data_dir / "backups" / f"kausalyx-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.db"
+        out = svc().backup(dest, u["username"])
+        return {"file": dest.name, **out}  # the server path is not echoed
+
+    @app.post("/api/admin/retention")
+    def admin_retention(body: RetentionBody, u: dict[str, Any] = Depends(r_admin)) -> dict[str, Any]:
+        out = svc().apply_retention(body.days, u["username"])
+        svc().hub.publish({"type": "reset"})
+        return out
+
     @app.get("/api/users")
     def users(_: Any = Depends(r_admin)) -> list[dict[str, Any]]:
         return svc().db.all("SELECT username, role, email, created_at FROM users ORDER BY username")
@@ -434,10 +556,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, "unknown scenario")
         if s.demo_state.get("running"):
             raise HTTPException(409, "a demo is already running")
+        if s.store_holds(simulated=False):
+            raise HTTPException(409, "this event store holds live telemetry; demos (and demo resets) run only on a "
+                                     "store without live events. Use a separate instance with its own KX_DB_PATH.")
         if body.reset:
             if u["role"] != "admin":
                 raise HTTPException(403, "only an admin can reset the event store")
-            s.reset(u["username"])
+            try:
+                s.reset(u["username"])
+            except StoreMixError as exc:
+                raise HTTPException(409, str(exc)) from None
         s.demo_task = asyncio.create_task(s.run_demo(body.scenario, body.seed, body.speed, u["username"]))
         return {"started": True}
 
@@ -448,18 +576,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await socket.accept()
         try:
             first = json.loads(await asyncio.wait_for(socket.receive_text(), timeout=5))
-            auth.decode_token(str(first.get("token", "")), settings.jwt_secret)
+            if not isinstance(first, dict) or not isinstance(first.get("token"), str):
+                raise ValueError("first message must be {\"token\": \"...\"}")
+            claims = auth.decode_token(first["token"], settings.jwt_secret)
+            if not svc().db.one("SELECT 1 FROM users WHERE username=?", (claims.get("sub"),)):
+                raise ValueError("user no longer exists")
         except Exception:  # noqa: BLE001 - timeout, bad JSON or bad token all end the same way
-            await socket.close(code=4401)
+            await socket.close(code=4401, reason="authentication required")
             return
-        q = svc().hub.subscribe()
+        sub = svc().hub.subscribe()
+        if sub is None:
+            await socket.close(code=1013, reason="too many live connections; try again later")
+            return
+        expires = float(claims.get("exp", time.time() + settings.token_ttl_s))
+        recv: asyncio.Future | None = None
         try:
+            # tells the client where the stream starts; after a reconnect it reloads state from the REST API
+            await socket.send_text(json.dumps({"type": "hello", "seq": svc().hub.seq}))
             while True:
-                await socket.send_text(json.dumps(await q.get(), default=str))
+                left = expires - time.time()
+                if left <= 0:
+                    await socket.close(code=4401, reason="token expired; sign in again")
+                    return
+                if sub.queue.empty() and sub.lagged.is_set():
+                    await socket.close(code=4409, reason="client fell behind; reload state")
+                    return
+                # wait for an update, the client going away (or the server shutting down), or the keep-alive tick;
+                # without watching receive() a vanished client held its handler open until the next send
+                if recv is None:
+                    recv = asyncio.ensure_future(socket.receive())
+                get = asyncio.ensure_future(sub.queue.get())
+                done, _ = await asyncio.wait({get, recv}, timeout=min(left, 15.0), return_when=asyncio.FIRST_COMPLETED)
+                if recv in done:
+                    get.cancel()
+                    if recv.result().get("type") == "websocket.disconnect":
+                        return
+                    recv = None  # clients have nothing to say after the token; ignore and keep listening
+                    continue
+                if get not in done:
+                    get.cancel()
+                    # keep-alive only when the 15 s tick ended the wait. When the token's expiry ended it, loop: the
+                    # top closes the socket, or waits out the rest if the timer woke early (Windows timers can fire
+                    # ~15 ms early; a ping sent then kept an expired session open, seen in the Windows CI run)
+                    if left > 15.0:
+                        await socket.send_text(json.dumps({"type": "ping", "seq": svc().hub.seq}))
+                    continue
+                await socket.send_text(json.dumps(get.result(), default=str))
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
-            svc().hub.unsubscribe(q)
+            if recv is not None:
+                recv.cancel()
+            svc().hub.unsubscribe(sub)
 
     # -------------------------------------------------------------- static web app
     static = Path(settings.static_dir)

@@ -18,6 +18,7 @@ import fnmatch
 import itertools
 import json
 import os
+import secrets
 import sys
 import threading
 import time
@@ -39,7 +40,9 @@ class AuditCollector:
         self.identity, self.key = identity, key
         self.root = os.path.normcase(os.path.abspath(watch_root))
         self.allowed_read, self.allowed_write = allowed_read, allowed_write
-        self.instance = f"{SOURCE}@{identity['host_id']}:{os.getpid()}"
+        # v1: a random start nonce, so a restarted collector that gets the same pid (e.g. pid 1 in a container)
+        # starts a new sequence stream instead of reusing numbers the server has already seen
+        self.instance = f"{SOURCE}@{identity['host_id']}:{os.getpid()}:{secrets.token_hex(4)}"
         self.seq = itertools.count(1)
         self.local = threading.local()
 

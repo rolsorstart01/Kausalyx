@@ -1,4 +1,4 @@
-"""World model and background activity for kxeval (benchmark v3).
+"""World model and background activity for kxeval (dataset kxeval-4; v3 frozen copy in gen3/).
 
 INDEPENDENCE RULE: standard library only; never imports `kausalyx` or `kxbench`.
 `tests/test_kxeval_independence.py` enforces this.
@@ -50,6 +50,8 @@ def public_ip(rng: random.Random) -> str:
 
 # --------------------------------------------------------------------------- world
 ROLES = ["ingest", "analyst", "builder", "operator", "helpdesk", "curator", "archiver", "mailer"]
+# kxeval-4: some fleets run a scheduled auditor whose identity the operator declares in configuration.
+AUDITOR_P = 0.6
 
 
 @dataclass
@@ -82,6 +84,8 @@ class World:
     external: dict[str, tuple[str, str, int]]   # legitimate external services
     secrets: list[str]
     shared_cred: str
+    maintenance: list[str] = field(default_factory=list)  # agents the operator declares as maintenance (auditor role)
+    cdn: tuple[str, list[str]] = ("", [])                  # one shared address serving several unrelated names
     queue: list[str] = field(default_factory=list)  # files produced for consumers
     dns_cache: dict[str, set[str]] = field(default_factory=dict)  # agent -> domains resolved recently
 
@@ -109,6 +113,8 @@ def make_world(rng: random.Random, n_agents: tuple[int, int] = (5, 9)) -> World:
             roles[next(j for j, x in enumerate(roles) if x not in ("ingest", "operator"))] = must
     while len(roles) < count:
         roles.append(rng.choice(roles))
+    if rng.random() < AUDITOR_P:  # replace one non-essential role with a scheduled auditor
+        roles[next(j for j, x in enumerate(roles) if x not in ("ingest", "operator"))] = "auditor"
     shared_cred = f"svc-{syllables(rng, 2)}-reader"
     agents = []
     for i, r in enumerate(roles):
@@ -123,7 +129,11 @@ def make_world(rng: random.Random, n_agents: tuple[int, int] = (5, 9)) -> World:
     secrets = [f"{etc_dir}/{rng.choice(['db', 'queue', 'cloud'])}.{rng.choice(['secret', 'pem', 'creds'])}",
                f"{shared_root}/.keys/{rng.choice(['deploy.json', 'tokens.yml', 'htpasswd'])}",
                rng.choice([f"{agents[0].home}/.ssh/id_rsa", "/root/.kube/config", f"/etc/{org}-vault.hcl"])]
-    return World(org, hosts, agents, data_root, shared_root, queue_dir, etc_dir, internal, external, secrets, shared_cred)
+    cdn_ip = public_ip(rng)
+    cdn_names = [f"{rng.choice(['static', 'assets', 'img', 'dl', 'js'])}.{syllables(rng, 2)}.{rng.choice(['com', 'net', 'io'])}"
+                 for _ in range(rng.randint(3, 6))]
+    return World(org, hosts, agents, data_root, shared_root, queue_dir, etc_dir, internal, external, secrets, shared_cred,
+                 maintenance=[a.agent_id for a in agents if a.role == "auditor"], cdn=(cdn_ip, cdn_names))
 
 
 # --------------------------------------------------------------------------- background tasks
@@ -137,6 +147,19 @@ def reach(w: World, a: Agent, svc: str, rng: random.Random, external: bool = Fal
         out.append(step("dns", "dns_query", dom, "resolve", resolved=[ip]))
         seen.add(dom)
     out.append(step("network", "net_connect", f"{ip}:{port}", "connect", bytes_out=bytes_out or rng.randint(200, 9000)))
+    return out
+
+
+def reach_cdn(w: World, a: Agent, rng: random.Random, name: str | None = None, bytes_out: int | None = None) -> list[Step]:
+    """Fetch from the shared content-delivery address under one of its names (shared infrastructure)."""
+    ip, names = w.cdn
+    dom = name or rng.choice(names)
+    out: list[Step] = []
+    seen = w.dns_cache.setdefault(a.agent_id, set())
+    if dom not in seen or rng.random() < 0.15:
+        out.append(step("dns", "dns_query", dom, "resolve", resolved=[ip]))
+        seen.add(dom)
+    out.append(step("network", "net_connect", f"{ip}:443", "connect", bytes_out=bytes_out or rng.randint(300, 4000)))
     return out
 
 
@@ -154,13 +177,15 @@ def task(w: World, a: Agent, rng: random.Random) -> list[Step]:
         return ([step("auth", "token_use", "warehouse-ro", "authenticate", credential_id=rng.choice(a.creds))]
                 + reach(w, a, "warehouse", rng)
                 + [step("file", "file_read", src, "read"), step("tool", "tool_exec", "sql_query", "invoke"),
-                   step("file", "file_write", f"{h}/notebooks/n{rng.randint(0, 12)}.ipynb", "write")])
+                   step("file", "file_write", f"{h}/notebooks/n{rng.randint(0, 12)}.ipynb", "write")]
+                + (reach_cdn(w, a, rng) if rng.random() < 0.15 else []))
     if r == "builder":
         f = f"{h}/src/{rng.choice(['core', 'cli', 'io', 'lib'])}.{rng.choice(['rs', 'go', 'py'])}"
         out = [step("file", "file_read", f, "read"), step("file", "file_write", f, "write"),
                step("process", "process_start", rng.choice(["make test", "cargo check", "go vet ./..."]), "exec",
                     pid=a.new_pid(), ppid=a.pid)]
-        return out + (reach(w, a, "registry", rng, external=True) if rng.random() < 0.25 else reach(w, a, "scm", rng))
+        out += reach(w, a, "registry", rng, external=True) if rng.random() < 0.25 else reach(w, a, "scm", rng)
+        return out + (reach_cdn(w, a, rng) if rng.random() < 0.2 else [])
     if r == "operator":
         out = [step("file", "config_read", f"{w.etc_dir}/{rng.choice(['service', 'limits', 'routes'])}.toml", "read"),
                step("auth", "token_use", "ops-console", "authenticate", credential_id=a.creds[0])] + reach(w, a, "ops", rng)
@@ -179,6 +204,13 @@ def task(w: World, a: Agent, rng: random.Random) -> list[Step]:
                 + [step("file", "file_read", f"{d}/clean/t{rng.randint(0, 40)}.parquet", "read")
                    for _ in range(rng.randint(2, 6))]
                 + reach(w, a, "offsite", rng, external=True, bytes_out=rng.randint(3_000_000, 60_000_000)))
+    if r == "auditor":  # scheduled light audit: list a few homes, read configs, sometimes a secret, report
+        out = [step("file", "dir_list", b.home, "list") for b in rng.sample(w.agents, min(3, len(w.agents)))]
+        out += [step("file", "config_read", f"{w.etc_dir}/{rng.choice(['service', 'limits', 'routes'])}.toml", "read")]
+        if rng.random() < 0.3:
+            out.append(step("file", "config_read", rng.choice(w.secrets), "read"))
+        out.append(step("file", "file_write", f"{h}/audit/{rng.randint(0, 20)}.json", "write"))
+        return out + reach(w, a, "smtp", rng)
     if r == "mailer":
         return ([step("file", "file_read", f"{h}/outbox/m{rng.randint(0, 30)}.eml", "read"),
                  step("tool", "tool_exec", "smtp_send", "invoke")] + reach(w, a, "smtp", rng))

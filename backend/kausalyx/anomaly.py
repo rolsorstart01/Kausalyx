@@ -79,6 +79,11 @@ class Baseline:
     unigram_global: Counter = field(default_factory=Counter)
     resource_roles: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     credential_roles: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    # v1 endpoint profile (exact values, not families): who resolved each name, who reached each address and which
+    # names each address answered for. Used to tell a never-seen drop site from shared infrastructure.
+    name_roles: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    ip_roles: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    ip_names: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     calibration: list[float] = field(default_factory=list)  # sorted normal scores
     threshold: float = 0.95  # percentile above which an event is "anomalous"
     trained_events: int = 0
@@ -99,6 +104,13 @@ class Baseline:
             cred = e.metadata.get("credential_id")
             if cred:
                 self.credential_roles[str(cred)].add(role)
+            if e.category == Category.DNS:
+                name = e.resource.strip().lower()
+                self.name_roles[name].add(role)
+                for ip in e.metadata.get("resolved", []) or []:
+                    self.ip_names[str(ip)].add(name)
+            elif e.category == Category.NETWORK:
+                self.ip_roles[e.resource.split(":")[0]].add(role)
             self.trained_events += 1
         return self
 
@@ -157,6 +169,19 @@ class Baseline:
         roles = self.credential_roles.get(credential, set())
         return role_a in roles and role_b in roles
 
+    def endpoint_profile(self, name: str, ip: str) -> dict[str, object]:
+        """What the baseline knows about a resolved name and its address.
+
+        shared_infrastructure: the address answered for another name, or 3+ roles reach it (a CDN, a SaaS front).
+        unseen: neither the name nor the address appears anywhere in the baseline.
+        """
+        name = name.strip().lower()
+        other_names = self.ip_names.get(ip, set()) - {name}
+        users = self.ip_roles.get(ip, set())
+        return {"shared_infrastructure": bool(other_names) or len(users) >= 3,
+                "unseen": name not in self.name_roles and ip not in self.ip_roles and ip not in self.ip_names,
+                "baseline_roles_reaching_ip": len(users), "other_names_for_ip": len(other_names)}
+
     def is_novel_for_role(self, e: Event) -> bool:
         return role_of(e) not in self.resource_roles.get(resource_family(e), set())
 
@@ -169,6 +194,9 @@ class Baseline:
             "unigram_global": dict(self.unigram_global),
             "resource_roles": {k: sorted(v) for k, v in self.resource_roles.items()},
             "credential_roles": {k: sorted(v) for k, v in self.credential_roles.items()},
+            "name_roles": {k: sorted(v) for k, v in self.name_roles.items()},
+            "ip_roles": {k: sorted(v) for k, v in self.ip_roles.items()},
+            "ip_names": {k: sorted(v) for k, v in self.ip_names.items()},
             "calibration": self.calibration,
             "threshold": self.threshold,
             "trained_events": self.trained_events,
@@ -186,6 +214,10 @@ class Baseline:
         b.unigram_global = Counter(d["unigram_global"])
         b.resource_roles = defaultdict(set, {k: set(v) for k, v in d["resource_roles"].items()})
         b.credential_roles = defaultdict(set, {k: set(v) for k, v in d.get("credential_roles", {}).items()})
+        # Absent in baselines saved before v1: every endpoint then looks unseen until the baseline is retrained.
+        b.name_roles = defaultdict(set, {k: set(v) for k, v in d.get("name_roles", {}).items()})
+        b.ip_roles = defaultdict(set, {k: set(v) for k, v in d.get("ip_roles", {}).items()})
+        b.ip_names = defaultdict(set, {k: set(v) for k, v in d.get("ip_names", {}).items()})
         b.calibration = d["calibration"]
         b.threshold = d["threshold"]
         b.trained_events = d["trained_events"]

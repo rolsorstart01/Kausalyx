@@ -1,5 +1,7 @@
 # Threat model
 
+> For v1 see [v1/THREAT_MODEL.md](v1/THREAT_MODEL.md). This page describes v0.x and is kept for the record.
+
 ## What Kausalyx protects
 
 - **Integrity of evidence.** If telemetry can be forged or silently dropped, the reconstruction is wrong.

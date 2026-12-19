@@ -8,15 +8,27 @@ from kausalyx.api import create_app
 from kausalyx.config import Settings
 
 
-@pytest.fixture(scope="module")
-def client(tmp_path_factory, monkeypatch_module):
+def _make_client(tmp_path_factory, monkeypatch_module):
     d = tmp_path_factory.mktemp("kx")
     for k, v in {"KX_DB_PATH": str(d / "kx.db"), "KX_ADMIN_PASSWORD": "admin-pass-123",
                  "KX_ANALYST_PASSWORD": "analyst-pass-123", "KX_VIEWER_PASSWORD": "viewer-pass-123",
                  "KX_ISOLATION_ADAPTER": "simulated", "KX_JWT_SECRET": "t" * 40, "KX_INGEST_TOKEN": "ingest-abc",
                  "KX_COLLECTOR_KEYS": "sim-collector=k0123456789,hostwatch=hw-test-key-0123", "KX_ANALYST_MODEL": ""}.items():
         monkeypatch_module.setenv(k, v)
-    with TestClient(create_app(Settings())) as c:
+    return TestClient(create_app(Settings()))
+
+
+@pytest.fixture(scope="module")
+def client(tmp_path_factory, monkeypatch_module):
+    """Store used for the simulated demo incident."""
+    with _make_client(tmp_path_factory, monkeypatch_module) as c:
+        yield c
+
+
+@pytest.fixture(scope="module")
+def live(tmp_path_factory, monkeypatch_module):
+    """A separate store for live ingest: v1 never mixes demo and live data in one store."""
+    with _make_client(tmp_path_factory, monkeypatch_module) as c:
         yield c
 
 
@@ -27,10 +39,17 @@ def monkeypatch_module():
     mp.undo()
 
 
+_TOKENS: dict = {}
+
+
 def auth(c, user):
-    r = c.post("/api/auth/login", json={"username": user, "password": f"{user}-pass-123"})
-    assert r.status_code == 200
-    return {"authorization": f"Bearer {r.json()['token']}"}
+    # one login per user and client: the login rate limit is part of what the API enforces
+    key = (id(c), user)
+    if key not in _TOKENS:
+        r = c.post("/api/auth/login", json={"username": user, "password": f"{user}-pass-123"})
+        assert r.status_code == 200
+        _TOKENS[key] = {"authorization": f"Bearer {r.json()['token']}"}
+    return _TOKENS[key]
 
 
 @pytest.fixture(scope="module")
@@ -87,7 +106,9 @@ def test_isolation_executes_on_simulated_workload_only_after_approval(client, in
     d = client.get(f"/api/incidents/{incident}", headers=n).json()
     wl = d["reconstruction"]["agents"][1]["workload_id"]
     req = client.post(f"/api/incidents/{incident}/isolation", json={"workload_id": wl, "reason": "contain"}, headers=n).json()
-    out = client.post(f"/api/isolation/{req['id']}/decision", json={"approve": True}, headers=a).json()
+    wrong = client.post(f"/api/isolation/{req['id']}/decision", json={"approve": True}, headers=a)
+    assert wrong.status_code == 409 and "restate" in wrong.json()["detail"]   # v1: approval restates the target
+    out = client.post(f"/api/isolation/{req['id']}/decision", json={"approve": True, "workload_id": wl}, headers=a).json()
     assert out["status"] == "executed" and "no real process" in out["result"]
 
 
@@ -104,7 +125,8 @@ def test_confirmation_needs_admin_and_a_verification_note(client, incident):
                        headers=auth(client, "admin")).status_code == 422
 
 
-def test_ingest_validates_and_reports_rejections(client):
+def test_ingest_validates_and_reports_rejections(live):
+    client = live
     r = client.post("/api/ingest", json={"events": [{"bad": 1}]}, headers={"x-kausalyx-ingest-token": "ingest-abc"})
     assert r.json()["counts"]["rejected"] == 1
 
@@ -125,7 +147,8 @@ def test_websocket_takes_token_in_first_message_not_url(client):
         ws.send_text('{"token": "%s"}' % token)  # accepted: no close frame
 
 
-def test_oversized_nested_metadata_is_rejected(client):
+def test_oversized_nested_metadata_is_rejected(live):
+    client = live
     ev = {"event_id": "big-1", "timestamp": "2026-01-01T00:00:00+00:00", "agent_id": "a", "workload_id": "w",
           "sandbox_id": "s", "host_id": "h", "category": "file", "event_type": "file_read", "resource": "/x",
           "action": "read", "source": "sim-collector", "metadata": {"blob": [["x" * 500] * 40]}}
@@ -134,7 +157,8 @@ def test_oversized_nested_metadata_is_rejected(client):
     assert r.json()["counts"]["rejected"] == 1 and "metadata larger" in r.json()["reasons"][0]
 
 
-def test_unsigned_sources_rejected_when_signatures_required(client):
+def test_unsigned_sources_rejected_when_signatures_required(live):
+    client = live
     # the ingest endpoint closes over the app's Settings; flip the flag on that same object
     ingest = next(r.endpoint for r in client.app.routes if getattr(r, "path", "") == "/api/ingest")
     cfg = next(c.cell_contents for c in ingest.__closure__ if type(c.cell_contents).__name__ == "Settings")
@@ -149,7 +173,8 @@ def test_unsigned_sources_rejected_when_signatures_required(client):
         cfg.require_signatures = True   # the secure-mode default this client runs with
 
 
-def test_forged_or_unsigned_event_from_a_keyed_source_is_rejected_in_secure_mode(client):
+def test_forged_or_unsigned_event_from_a_keyed_source_is_rejected_in_secure_mode(live):
+    client = live
     from datetime import datetime, timezone
     from kausalyx import integrity
     ev = {"event_id": "forge-1", "timestamp": datetime.now(timezone.utc).isoformat(), "agent_id": "a", "workload_id": "w",
@@ -163,7 +188,8 @@ def test_forged_or_unsigned_event_from_a_keyed_source_is_rejected_in_secure_mode
     assert all("signature missing or invalid" in x for x in r["reasons"])
 
 
-def test_collector_health_reports_capabilities_and_gaps(client):
+def test_collector_health_reports_capabilities_and_gaps(live):
+    client = live
     from kausalyx.hostwatch import HostWatch
     sent = []
     hw = HostWatch(["x=never-matches-anything-kx"], [], [], sent.append, key=b"hw-test-key-0123", host_id="hw-test-host")
@@ -181,7 +207,8 @@ def test_collector_health_reports_capabilities_and_gaps(client):
     assert "lab-agent" in agents and not any(a.startswith("collector:") for a in agents)
 
 
-def test_deeply_nested_metadata_is_rejected(client):
+def test_deeply_nested_metadata_is_rejected(live):
+    client = live
     deep: dict = {"v": 1}
     for _ in range(8):
         deep = {"n": deep}
@@ -233,3 +260,12 @@ def test_login_is_throttled_per_account_across_addresses(client):
                     headers={"x-forwarded-for": "ignored"})
     r = client.post("/api/auth/login", json={"username": "viewer2", "password": "wrong"})
     assert r.status_code == 429
+
+
+def test_status_lifecycle_and_history_over_the_api(client, incident):
+    n = auth(client, "analyst")
+    assert client.post(f"/api/incidents/{incident}/status", json={"status": "contained"}, headers=n).status_code == 422
+    r = client.post(f"/api/incidents/{incident}/status", json={"status": "benign", "note": "x"}, headers=n)
+    assert r.status_code == 409 and "reason" in r.json()["detail"]
+    h = client.get(f"/api/incidents/{incident}/history", headers=auth(client, "viewer"))
+    assert h.status_code == 200 and isinstance(h.json(), list)

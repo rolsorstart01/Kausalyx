@@ -32,9 +32,11 @@ export interface EventRow {
 }
 export interface Finding { kind: string; detail: string; severity: Severity }
 
-export interface Statement { id: string; kind: 'observed' | 'inferred' | 'hypothesis' | 'unknown'; text: string; evidence_events: string[]; relationships: string[] }
-export interface Relationship { id: string; a: string; b: string; rule: string; strength: number; basis: Basis; evidence: Record<string, unknown> }
-export interface TimelineItem extends Omit<EventRow, 'timestamp' | 'workload_id' | 'metadata'> { ts: string; why_notable: string[]; links_in: string[] }
+export type EvidenceClass = 'observed' | 'correlated' | 'inferred'
+export interface Statement { id: string; kind: 'observed' | 'link' | 'hypothesis' | 'unknown'; text: string; evidence_events: string[]; relationships: string[]; evidence_class?: EvidenceClass }
+export interface Relationship { id: string; a: string; b: string; rule: string; strength: number; basis: Basis; evidence: Record<string, unknown>
+  evidence_class?: EvidenceClass; order_uncertain?: boolean; dt_seconds?: number | null; explanation?: string }
+export interface TimelineItem extends Omit<EventRow, 'timestamp' | 'workload_id' | 'metadata'> { ts: string; why_notable: string[]; links_in: unknown[]; late?: boolean; late_by_s?: number }
 export interface ReconAgent { agent_id: string; role: string | null; sandbox_id: string; host_id: string; workload_id: string; events: number; first_ts: string; last_ts: string; stages: string[] }
 
 export interface Reconstruction {
@@ -50,6 +52,28 @@ export interface Reconstruction {
   detection: { first_event_ts: string; provisional_at_event_ts: string; event_time_to_detection_s: number }
   simulated: boolean
   chain_status?: ChainStatus; unobserved?: string[]; impact_indicators?: string[]; engine_notes?: string[]
+  completeness?: Completeness; explanation?: Explanation
+}
+
+export interface Completeness {
+  rating: 'complete' | 'partial' | 'degraded'; reasons: string[]; hosts: string[]; sources: string[]
+  telemetry_gaps: string[]; late_events: { event_id: string; late_by_s: number }[]; integrity_failed: string[]; unsigned: string[]
+  missing_stages: string[]; collector_limitations: { collector: string; host_id: string; capability: string; statement: string }[]; note: string
+}
+export type ExplainLabel = 'observed' | 'correlated' | 'inferred' | 'suspected' | 'unverified'
+export interface ExplainItem { label: ExplainLabel; text?: string; evidence_events?: string[]; relationships?: string[]; [k: string]: unknown }
+export interface Explanation {
+  incident_summary: ExplainItem; suspected_behaviour: ExplainItem[]; agents_involved: ExplainItem[]; event_sequence: ExplainItem[]
+  key_relationships: ExplainItem[]; supporting_evidence: ExplainItem[]; alternative_benign_explanations: ExplainItem[]
+  missing_evidence: ExplainItem[]; recommended_investigation_steps: ExplainItem[]
+  confidence: { level: 'high' | 'medium' | 'low'; text: string; completeness: string; chain_status: string }
+}
+export interface StatusChange { from_status: string | null; to_status: string; actor: string; at: number; note: string | null }
+
+// v1 lifecycle; mirrors backend/kausalyx/response.py TRANSITIONS ("confirmed" only via the admin confirm action)
+export const TRANSITIONS: Record<string, string[]> = {
+  new: ['investigating', 'benign', 'resolved'], investigating: ['benign', 'resolved'], confirmed: ['resolved'],
+  benign: ['reopened', 'resolved'], resolved: ['reopened'], reopened: ['investigating', 'benign', 'resolved'],
 }
 
 export interface GraphNode {
@@ -57,7 +81,8 @@ export interface GraphNode {
   category?: string; resource?: string; stage?: string; anomaly?: number; severity?: Severity; notable?: boolean
   integrity?: string; findings?: string[]; simulated?: boolean
 }
-export interface GraphEdge { id: string; source: string; target: string; relation: string; basis: Basis; confidence: number; evidence_events: string[] }
+export interface GraphEdge { id: string; source: string; target: string; relation: string; basis: Basis; confidence: number; evidence_events: string[]
+  evidence_class?: EvidenceClass; order_uncertain?: boolean; explanation?: string; source_ts?: string; target_ts?: string }
 export interface Graph { nodes: GraphNode[]; edges: GraphEdge[]; relationship_ids: string[] }
 
 export interface Notification { id: string; incident_id?: string; channel: string; destination: string; audience: string; created_at: number; status: string; provider_response: string; delivered_at?: number | null }
@@ -70,7 +95,7 @@ export interface IncidentDetail {
 }
 
 export interface Analyst {
-  untrusted: true; provider: string; status: 'model' | 'deterministic'; rejected_reason: string | null
+  untrusted: true; experimental?: boolean; provider: string; status: 'model' | 'deterministic'; rejected_reason: string | null
   output: { summary: string; connections: { relationship_id: string; explanation: string }[]; timeline_summary: string; missing_evidence: string[]; investigation_questions: string[]; cited_event_ids: string[]
     observed_facts?: { statement: string; event_ids: string[] }[]
     hypotheses?: { statement: string; confidence: 'low' | 'medium' | 'high'; supporting_event_ids: string[] }[] }
@@ -136,6 +161,16 @@ export const api = {
   post: <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {}),
   put: <T>(p: string, b: unknown) => request<T>('PUT', p, b),
   text: (p: string) => request<string>('GET', p, undefined, true),
+  /** Every incident: /incidents returns at most 5,000 per page, so page until a short page arrives. */
+  allIncidents: async (): Promise<IncidentSummary[]> => {
+    const size = 5000
+    const out: IncidentSummary[] = []
+    for (let offset = 0; ; offset += size) {
+      const page = await request<IncidentSummary[]>('GET', `/incidents?limit=${size}&offset=${offset}`)
+      out.push(...page)
+      if (page.length < size) return out
+    }
+  },
 }
 
 export type LiveMessage =
@@ -145,18 +180,27 @@ export type LiveMessage =
   | { type: 'demo'; demo: DemoState }
   | { type: 'workflow'; incident_id: string | null }
   | { type: 'reset' }
+  | { type: 'hello' | 'ping'; seq: number }
 
 export function connectLive(onMessage: (m: LiveMessage) => void, onState: (open: boolean) => void): () => void {
   let ws: WebSocket | null = null
   let stopped = false
   let retry = 1000
+  let connectedBefore = false
   const open = () => {
     if (stopped || !session.token) return
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     ws = new WebSocket(`${proto}://${location.host}/api/ws`)
     // the token goes in the first message, never in the URL (keeps it out of logs and history)
     ws.onopen = () => { ws?.send(JSON.stringify({ token: session.token })); retry = 1000; onState(true) }
-    ws.onmessage = (e) => onMessage(JSON.parse(e.data as string) as LiveMessage)
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data as string) as LiveMessage
+      // after any reconnect (including a server close for falling behind, code 4409) updates may have been
+      // missed: treat the new session's hello as a reset so views reload their state from the REST API
+      if (m.type === 'hello') { if (connectedBefore) onMessage({ type: 'reset' }); connectedBefore = true; return }
+      if (m.type === 'ping') return
+      onMessage(m)
+    }
     ws.onclose = () => { onState(false); if (!stopped) setTimeout(open, (retry = Math.min(retry * 2, 15000))) }
   }
   open()

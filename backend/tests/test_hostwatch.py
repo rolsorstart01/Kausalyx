@@ -124,3 +124,70 @@ def test_quiet_host_events_leave_within_max_age(monkeypatch):
     assert old_wait >= 14.0
     assert new_wait <= 2.0
     assert new_posts <= 600 / 2 + 40  # bounded POST rate: at most one per max_age_s plus heartbeats
+
+
+def test_hostwatch_does_not_report_itself_or_its_launcher():
+    """The collector's command line (and its shell / su parent's) carries the --agent pattern. v1 found that
+    hostwatch then reported itself, and its own docker child, as the agent. Its own tree must be excluded."""
+    import os
+    import psutil
+    pattern = " ".join(psutil.Process().cmdline())[-12:]  # a pattern this very process matches
+    hw = HostWatch([f"self={pattern}"], [], [], lambda e: None, key=None, interval=0.2, heartbeat_s=60)
+    assert os.getpid() not in hw.owner
+    assert not any(pid in hw.owner for pid in hw.own)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc fallback is Linux only")
+def test_proc_fd_fallback_reports_read_mode(tmp_path):
+    import os
+    from kausalyx.hostwatch import _proc_fds
+    f = tmp_path / "held.txt"
+    f.write_text("x")
+    with open(f) as fh, open(tmp_path / "out.txt", "w") as out:
+        fds = dict(_proc_fds(os.getpid()) or [])
+        assert fds.get(str(f)) == "r"
+        assert fds.get(str(tmp_path / "out.txt")) == "w"
+
+
+def test_refused_inspections_are_counted_not_silent(tmp_path, monkeypatch):
+    """v1 Windows run: inspections refused for permissions were skipped silently. They are counted in the
+    heartbeat (counters.denied), and a process start whose command line is hidden is still reported."""
+    import psutil
+    from kausalyx import hostwatch as hwmod
+
+    events = []
+    hw = HostWatch(["kxdeny=kxdeny-marker"], [], [], events.append, key=None, interval=0.2, heartbeat_s=60)
+    agent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)", "kxdeny-marker"])
+    try:
+        def refuse(self, *a, **k):
+            raise psutil.AccessDenied(self.pid)
+        real_cmdline = psutil.Process.cmdline
+
+        def cmdline(self):
+            if self.pid == agent.pid:
+                raise psutil.AccessDenied(self.pid)
+            return real_cmdline(self)
+        monkeypatch.setattr(psutil.Process, "net_connections", refuse)
+        monkeypatch.setattr(psutil.Process, "open_files", refuse)
+        monkeypatch.setattr(hwmod, "_proc_fds", lambda pid: None)
+        # the command line is hidden, so match by name is impossible here; seed the owner as the matcher would
+        hw.owner[agent.pid] = "kxdeny"
+        monkeypatch.setattr(psutil.Process, "cmdline", cmdline)
+        hw.poll()
+        hw.heartbeat()
+    finally:
+        agent.kill()
+    beat = [e for e in events if e["event_type"] == "collector_heartbeat"][-1]
+    assert beat["metadata"]["counters"]["denied"] >= 2  # net_connections and open_files for the agent
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Ctrl-Break exists on Windows only")
+def test_ctrl_break_stops_hostwatch_cleanly(tmp_path):
+    """v1 Windows run: Ctrl-Break killed hostwatch (0xC000013A) before its final flush. It now exits 0."""
+    import signal
+    p = subprocess.Popen([sys.executable, "-m", "kausalyx.hostwatch", "--agent", "nothing=kx-no-such-process",
+                          "--interval", "0.2"], creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(3)
+    p.send_signal(signal.CTRL_BREAK_EVENT)
+    assert p.wait(timeout=20) == 0

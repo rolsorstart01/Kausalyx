@@ -58,6 +58,9 @@ class Settings:
         None if not os.getenv("KX_REQUIRE_SIGNATURES") else os.getenv("KX_REQUIRE_SIGNATURES") == "1"))
     security_warnings: list[str] = field(default_factory=list)
     ingest_rate_per_min: int = field(default_factory=lambda: int(os.getenv("KX_INGEST_RATE_PER_MIN", "600")))
+    # v1: live events older than this are refused (0 disables); request bodies above this size get 413.
+    max_event_age_s: float = field(default_factory=lambda: float(os.getenv("KX_MAX_EVENT_AGE_S", str(7 * 86400))))
+    max_body_bytes: int = field(default_factory=lambda: int(os.getenv("KX_MAX_BODY_BYTES", str(8 * 1024 * 1024))))
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:

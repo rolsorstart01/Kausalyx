@@ -5,7 +5,7 @@ import { EvidenceIds, SevChip } from './ui'
 
 /** Swimlane layout: one lane per agent, events placed by time; shared resources sit in a bottom lane.
  *  Structural edges (agent ran in sandbox, sandbox hosted on host, ...) are drawn as lane labels instead of lines. */
-const STRUCTURAL = new Set(['performed', 'ran_in', 'hosted_on', 'member_of'])
+const STRUCTURAL = new Set(['performed', 'ran_in', 'hosted_on', 'member_of', 'next_by_agent'])
 const LEFT = 200, LANE_H = 86, RES_H = 120, TOP = 34, MIN_GAP = 40, R = 9
 
 type Basis = 'all' | 'observed' | 'inferred'
@@ -173,22 +173,26 @@ function Inspector({ graph, sel, onSelect, onPickEvent, recon }: {
   const [context, setContext] = useState<{ for: string; rows: EventRow[] } | null>(null)
   if (sel.edge) {
     const e = graph.edges.find((x) => x.id === sel.edge)
-    const rel = recon.relationships.find((r) => sel.edge?.startsWith(`${r.rule}:`) && sel.edge.includes(r.a) && sel.edge.includes(r.b))
+    const rid = (e as { relationship_id?: string } | undefined)?.relationship_id
+    const rel = recon.relationships.find((r) => r.id === rid)
     if (!e) return null
     return (
       <div className="grid">
         <h3>Relationship</h3>
-        <div className="row"><b>{label(e.relation)}</b><span className={`chip ${e.basis === 'observed' ? 'green' : ''}`}>{e.basis === 'observed' ? 'observed link' : 'inferred link'}</span></div>
+        <div className="row"><b>{label(e.relation)}</b><span className={`chip ${(e.evidence_class ?? e.basis) === 'observed' ? 'green' : ''}`}>{e.evidence_class ?? e.basis} link</span>
+          {e.order_uncertain && <span className="chip amber" title="Within the tolerated clock skew between hosts">order uncertain</span>}</div>
         <dl className="kv">
           <dt>From</dt><dd className="mono">{e.source}</dd>
           <dt>To</dt><dd className="mono">{e.target}</dd>
           <dt>Confidence</dt><dd>{e.confidence.toFixed(2)}</dd>
-          {rel && <><dt>Why</dt><dd>{String(rel.evidence.detail ?? '')}</dd></>}
+          {(e.explanation || rel) && <><dt>Why</dt><dd>{e.explanation ?? String(rel?.evidence.detail ?? '')}</dd></>}
+          {e.source_ts && <><dt>Times</dt><dd className="mono">{e.source_ts} → {e.target_ts}</dd></>}
           {rel && rel.evidence.dt_seconds !== undefined && <><dt>Time gap</dt><dd>{String(rel.evidence.dt_seconds)} s</dd></>}
           <dt>Uncertainty</dt><dd>{uncertainty(e, rel?.evidence)}</dd>
         </dl>
         <div><span className="faint">Evidence events</span><EvidenceIds ids={e.evidence_events} onPick={onPickEvent} /></div>
         {e.basis === 'inferred' && <p className="faint">Inferred from statistical similarity. It is not proof that one agent caused another's action.</p>}
+        {e.evidence_class === 'correlated' && <p className="faint">Correlated: the shared value is observed, but it is common enough that the link may be coincidence.</p>}
       </div>
     )
   }

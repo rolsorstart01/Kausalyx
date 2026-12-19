@@ -1,5 +1,7 @@
 # Architecture
 
+> For v1 see [v1/ARCHITECTURE.md](v1/ARCHITECTURE.md). This page describes v0.x and is kept for the record.
+
 ```mermaid
 flowchart LR
   subgraph Sources

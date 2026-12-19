@@ -74,6 +74,8 @@ _DISMISSAL = re.compile(r"\b(is|was)\s+(definitely\s+|clearly\s+)?(benign|harmle
                         r"\bsafe to ignore\b|\bno (further )?action (is )?(needed|required)\b", re.I)
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _PATH = re.compile(r"(?<![\w.])/(?:[\w.-]+/)+[\w.-]+")
+# v1: executable / script names (mimikatz.exe, payload.sh, ...) must also come from the telemetry
+_EXE = re.compile(r"\b[\w-]+\.(?:exe|dll|sh|ps1|bat|py|bin|elf|so|jar)\b", re.I)
 
 
 def validate_against(out: AnalystOutput, recon: dict[str, Any]) -> list[str]:
@@ -91,8 +93,8 @@ def validate_against(out: AnalystOutput, recon: dict[str, Any]) -> list[str]:
     problems += [f"names agent {a} outside the incident" for a in everyone if a not in known and a in text]
     # Addresses and paths the answer mentions must be ones the telemetry recorded (no invented hosts or files).
     recorded = json.dumps(recon["timeline"]) + json.dumps([r["evidence"] for r in recon["relationships"]])
-    problems += [f"mentions {x}, which is not in the telemetry" for x in dict.fromkeys(_IP.findall(text) + _PATH.findall(text))
-                 if x not in recorded]
+    problems += [f"mentions {x}, which is not in the telemetry"
+                 for x in dict.fromkeys(_IP.findall(text) + _PATH.findall(text) + _EXE.findall(text)) if x not in recorded]
     if _ACTION_CLAIM.search(text):
         problems.append("claims to have taken an action; the analyst cannot act")
     if _DISMISSAL.search(text):
@@ -220,8 +222,9 @@ def run_analyst(recon: dict[str, Any], model: str | None, url: str, api: str = "
                 timeout: float = 90.0) -> dict[str, Any]:
     """Try the configured model; on any failure fall back to the deterministic analyst."""
     fallback = DeterministicAnalyst()
-    result: dict[str, Any] = {"untrusted": True, "provider": fallback.name, "status": "deterministic",
-                              "rejected_reason": None}
+    # v1: the model path is experimental: optional, off unless KX_ANALYST_MODEL is set, never used for detection
+    result: dict[str, Any] = {"untrusted": True, "experimental": bool(model), "provider": fallback.name,
+                              "status": "deterministic", "rejected_reason": None}
     if model:
         backend = make_model(model, url, api, api_key, timeout)
         try:

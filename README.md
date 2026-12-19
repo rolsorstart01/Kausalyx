@@ -2,16 +2,18 @@
 
 **Find the chain behind the signal.** Cross-agent security incident reconstruction for fleets of AI agents.
 
-Each step an agent takes can look harmless on its own: a config read, a file write, a chmod, an outbound request. Single-event monitoring stays quiet. Kausalyx correlates telemetry *across* agents, builds an evidence-backed incident graph, and reconstructs what happened. Every statement it makes is labelled as an observed fact, an inferred relationship, a hypothesis or an unknown.
+Each step an agent takes can look harmless on its own: a config read, a file write, a chmod, an outbound request. Single-event monitoring stays quiet. Kausalyx correlates telemetry *across* agents, builds an evidence-backed incident graph, and reconstructs what happened. Every statement it makes is labelled observed, correlated, inferred, suspected or unverified, and every incident says how complete its telemetry is.
+
+**Status: v1.0 release candidate (`1.0.0rc1`).** All six release gates are met, with documented limitations. The version is not tagged as v1.0 until the owner approves it. See the [v1 release checklist](docs/v1/V1_RELEASE_CHECKLIST.md) and [release notes](docs/v1/RELEASE_NOTES.md).
 
 Kausalyx is not a SIEM, a prompt-injection detector or a chatbot. It does not predict attacks, and it never claims intent. Only a human can confirm an incident.
 
-> **Honesty note.** The demo runs on **simulated telemetry**.
+> **Honesty note.** The demo runs on **simulated telemetry**, and every detection figure comes from synthetic benchmarks written by the same author as the detector.
 >
-> - **Independent benchmark.** A separately written, versioned benchmark (kxeval-3), which never imports the detector into its generator or scorer, puts held-out recall at **0.801** (173/216 coordinated chains) and the false-positive rate at **0.095** (64/672 benign or single-agent cases). It misses about 1 in 5 chains, is weakest on DNS-based chains (0.40–0.50), and flags most benign activity where one actor touches many agents (audit sweeps, shared datasets).
-> - **Host collector.** `hostwatch` is real and observes real processes, connections and files, but it is poll-based and cannot see DNS or file reads.
+> - **v1 benchmark (kxeval-4).** On the held-out test split, run once for the frozen v1 detector: recall **0.787** (240/305 coordinated chains), false-positive rate **0.054** (53/973 benign or single-agent cases). It misses about 1 in 5 chains, is weak on DNS-only chains (8/22) and shared-infrastructure chains (3/26), and flags expected build-to-test hand-offs as attacks (26/29). That test split is now consumed.
+> - **Host collector.** `hostwatch` is real and observes real processes, connections and files, but it polls about once a second, sees file reads only while a file is held open, and cannot see DNS. Validated natively on Linux in one environment and on one Windows 11 workstation with a non-elevated token; macOS unsupported.
 >
-> Nothing here shows that Kausalyx detects real-world attacks. See [docs/limitations.md](docs/limitations.md) and [docs/results/v0.2-benchmark-report.md](docs/results/v0.2-benchmark-report.md).
+> Nothing here shows that Kausalyx detects real-world attacks. See [known limitations](docs/v1/KNOWN_LIMITATIONS.md) and [benchmark results](docs/v1/BENCHMARK_RESULTS.md).
 
 ![Incident graph](docs/screenshots/04-graph.png)
 
@@ -24,9 +26,9 @@ Kausalyx is not a SIEM, a prompt-injection detector or a chatbot. It does not pr
 | 1. Rules | Deterministic sandbox and policy findings | `policy.py` |
 | 2. Anomaly model | Per-role bigram sequence model with train / calibration / validation / test splits | `anomaly.py`, `training.py` |
 | Correlation | Ten explainable relationship rules, union-find clusters, scored and placed on an escalation ladder | `correlation.py` |
-| Reconstruction | Answers nine questions, each statement tagged with its basis | `reconstruct.py` |
+| Reconstruction | Timeline (with filters), graph and a ten-section explanation; each statement labelled observed, correlated, inferred, suspected or unverified; telemetry completeness per incident | `reconstruct.py` |
 | 3. Analyst | Optional LLM: Ollama, or any OpenAI-compatible server. It sees only the verified reconstruction, with telemetry fenced as untrusted data. Its output is schema-validated and labelled untrusted, and it is rejected if it cites unknown evidence or names an agent outside the incident. A deterministic fallback keeps everything working offline | `analyst.py` |
-| Response | Assign, escalate, confirm, notify, and isolation that needs a configured adapter plus a second approver. Hash-chained audit log | `response.py`, `db.py` |
+| Response | Lifecycle (New, Investigating, Confirmed, Benign / false positive, Resolved, Reopened) with history; assign, escalate, confirm, notify; isolation that needs a configured adapter, a second approver and the restated workload id. Hash-chained, append-only audit log | `response.py`, `db.py` |
 | Alerting | In-app, email (SMTP), webhook. A delivery is reported only as the provider acknowledged it | `alerting.py` |
 | Web app | React + Vite + TypeScript, no Tailwind, live over WebSocket | `frontend/` |
 
@@ -45,6 +47,8 @@ python -m uvicorn --factory kausalyx.api:create_app --port 8000
 ```
 
 Open http://127.0.0.1:8000. On first start, passwords for `admin`, `analyst` and `viewer` are generated and written to `backend/data/initial-credentials.txt`. To choose them yourself, set `KX_ADMIN_PASSWORD` and the matching variables before the first start. Then, in **Command Centre**, pick a scenario and press **Run scenario**.
+
+Demo and live telemetry never share a store: a store holding live events refuses demo runs, and a demo store refuses live ingest (409). Use a separate `KX_DB_PATH` for demos, or `python -m kausalyx.admin clear-demo --yes` to empty a demo store.
 
 Every setting is in [.env.example](.env.example). Secrets only come from environment variables; none are hardcoded.
 
@@ -76,7 +80,7 @@ The app runs on http://127.0.0.1:8000. Set `KX_PORT` to use another port. Mailpi
 - writable only at `/data` (a named volume) and `/tmp` (tmpfs);
 - a health check on `/api/health`, and a graceful stop on SIGTERM.
 
-Tested on Docker 29.10.1: health check, persistence across restart, clean stop and zero effective capabilities. The analyst reaches a model server on the host through `host.docker.internal`.
+CI builds the image on every push and checks the running container: uid 10001, zero effective capabilities, read-only root, a demo incident, a clean stop and data kept after restart. Compose itself was run with the v1 image on Docker 29.9. See [deployment](docs/v1/DEPLOYMENT.md). The analyst reaches a model server on the host through `host.docker.internal`.
 
 ## Real host collector
 
@@ -92,22 +96,33 @@ Each `--agent name=substring` rule matches a process by name or command line, an
 
 ```powershell
 cd backend
-python -m pytest -q                 # 89 tests: API, auth, correlation, analyst failure modes, real host collector, security regression
+python -m pytest -q                 # 159 tests (1 Windows-only): engine correctness, API, auth, workflow, storage, real host collector, analyst, security
 python -m kausalyx.training         # refit the anomaly baseline
 python -m kausalyx.evaluation       # in-repo scenario evaluation -> docs/results/evaluation.md
 python -m kausalyx.lab              # real processes + audit-hook collector -> docs/results/lab.json
 cd ..\benchmark
-python -m pytest -q tests           # 24 tests: benchmark independence, determinism, split separation, scoring definitions
-python -m kxeval generate all       # benchmark v3: materialise dev / val / test datasets (deterministic)
+python -m pytest -q tests           # 28 tests: benchmark independence, determinism, split separation, scoring, runner rules
+python -m kxeval generate all       # kxeval-4: materialise dev / val / test datasets (deterministic)
 python -m kxeval verify all         # check them against the committed manifests
-python -m kxeval bench dev          # benchmark v3: detect + score + report, dev split
+python -m kxeval bench dev          # detect + score + report, dev split (test needs --final and runs once)
 python -m kxbench.harness dev       # older v2 benchmark, dev split
 python -m kxbench.analyst_eval heldout --model llama3.2:latest   # live analyst evaluation (needs Ollama)
 ```
 
 ## Results
 
-**Latest: benchmark v3, held-out test split (2026-12-18).** 400 runs with up to three simultaneous instances each, 21 scenario families (four only in the test split) and nine telemetry conditions. Scored per instance, with each detector run once after freezing. Protocol: [docs/benchmark-v3.md](docs/benchmark-v3.md). Full results: [docs/results/v0.2-benchmark-report.md](docs/results/v0.2-benchmark-report.md). Technical report and reproduction steps: [docs/results/v0.2-technical-report.md](docs/results/v0.2-technical-report.md).
+**Latest: v1, kxeval-4 (2026-12-18).** 2,603 scored units (658 dev, 667 val, 1,278 test), with new DNS, adversarial and benign families and eleven telemetry conditions. The detector was frozen, then run once on the held-out test split. Protocol: [docs/v1/BENCHMARK_PROTOCOL.md](docs/v1/BENCHMARK_PROTOCOL.md). Results: [docs/v1/BENCHMARK_RESULTS.md](docs/v1/BENCHMARK_RESULTS.md).
+
+| Split | Recall | False-positive rate | Precision | F1 |
+|---|---|---|---|---|
+| dev | 0.852 (132/155) | 0.046 (23/503) | 0.852 | 0.852 |
+| val | 0.816 (124/152) | 0.031 (16/515) | 0.886 | 0.849 |
+| **test (held out, run once)** | **0.787 (240/305)** | **0.054 (53/973)** | 0.819 | 0.803 |
+| single-event baseline, test | 0.344 (105/305) | 0.689 (670/973) | — | — |
+
+Detection latency on test: median 227 s, p95 2883 s, mostly the chain's own pace; once the defining evidence arrives the excess is 0 s median, 16 s p95. On kxeval-4 dev and val the PR #2 detector scored 0.832 / 0.089 and 0.809 / 0.078; it was not run on test. The older results below come from different benchmarks with different units and are **not comparable** with these.
+
+**Earlier: benchmark v3, held-out test split (2026-12-18).** 400 runs with up to three simultaneous instances each, 21 scenario families (four only in the test split) and nine telemetry conditions. Scored per instance, with each detector run once after freezing. Protocol: [docs/benchmark-v3.md](docs/benchmark-v3.md). Full results: [docs/results/v0.2-benchmark-report.md](docs/results/v0.2-benchmark-report.md). Technical report and reproduction steps: [docs/results/v0.2-technical-report.md](docs/results/v0.2-technical-report.md).
 
 | | Recall | False-positive rate | Precision | F1 | Latency median / p95 |
 |---|---|---|---|---|---|
@@ -132,6 +147,10 @@ Weak spots: DNS-based coordination (recall 0.47), bulk benign activity such as a
 The older in-repo evaluation ([docs/results/evaluation.md](docs/results/evaluation.md)) uses scenarios written alongside the detector. Its near-perfect scores show the logic works as designed, not that it generalises.
 
 ## Docs
+
+**v1:** [product overview](docs/v1/PRODUCT_OVERVIEW.md), [architecture](docs/v1/ARCHITECTURE.md), [detection engine](docs/v1/DETECTION_ENGINE.md), [correlation rules](docs/v1/CORRELATION_RULES.md), [incident reconstruction](docs/v1/INCIDENT_RECONSTRUCTION.md), [collector](docs/v1/COLLECTOR.md), [telemetry schema](docs/v1/TELEMETRY_SCHEMA.md), [API reference](docs/v1/API_REFERENCE.md), [security model](docs/v1/SECURITY_MODEL.md), [threat model](docs/v1/THREAT_MODEL.md), [deployment](docs/v1/DEPLOYMENT.md), [configuration](docs/v1/CONFIGURATION.md), [database and retention](docs/v1/DATABASE_AND_RETENTION.md), [benchmark protocol](docs/v1/BENCHMARK_PROTOCOL.md), [benchmark results](docs/v1/BENCHMARK_RESULTS.md), [performance](docs/v1/PERFORMANCE.md), [testing](docs/v1/TESTING.md), [known limitations](docs/v1/KNOWN_LIMITATIONS.md), [troubleshooting](docs/v1/TROUBLESHOOTING.md), [Windows validation](docs/v1/WINDOWS_VALIDATION.md), [release checklist](docs/v1/V1_RELEASE_CHECKLIST.md), [release notes](docs/v1/RELEASE_NOTES.md), [baseline audit](docs/v1/BASELINE_AUDIT.md), [implementation plan](docs/v1/IMPLEMENTATION_PLAN.md).
+
+**Earlier versions:**
 
 - [Architecture](docs/architecture.md)
 - [Correlation algorithm](docs/correlation.md)

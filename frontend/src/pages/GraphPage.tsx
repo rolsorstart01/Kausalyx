@@ -1,8 +1,8 @@
 import { useEffect } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { FileSearch } from 'lucide-react'
-import { label, type Graph, type IncidentDetail, type IncidentSummary } from '../api'
-import { useFetch } from '../hooks'
+import { label, type Graph, type IncidentDetail } from '../api'
+import { useAllIncidents, useFetch } from '../hooks'
 import { ClassChip, Empty, ErrorNote, SevChip, SimChip } from '../components/ui'
 import { IncidentGraph } from '../components/IncidentGraph'
 import { ChainAssessment } from '../components/ChainAssessment'
@@ -10,7 +10,7 @@ import { ChainAssessment } from '../components/ChainAssessment'
 export function GraphPage() {
   const { iid } = useParams()
   const nav = useNavigate()
-  const { data: list } = useFetch<IncidentSummary[]>('/incidents')
+  const { data: list } = useAllIncidents()
   useEffect(() => { if (!iid && list?.[0]) nav(`/graph/${list[0].id}`, { replace: true }) }, [iid, list, nav])
   const { data: graph, error } = useFetch<Graph>(iid ? `/incidents/${iid}/graph` : null)
   const { data: detail } = useFetch<IncidentDetail>(iid ? `/incidents/${iid}` : null)

@@ -27,9 +27,11 @@ import hashlib
 import itertools
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -40,7 +42,7 @@ from typing import Any
 
 import psutil
 
-from . import integrity
+from . import __version__, integrity
 
 SOURCE = "hostwatch"
 CAPABILITIES = {
@@ -56,6 +58,35 @@ CAPABILITIES = {
 }
 
 
+def _proc_fds(pid: int) -> list[tuple[str, str | None]] | None:
+    """Linux fallback for open files: (path, mode) per descriptor under /proc/<pid>/fd, or None if unreadable."""
+    fd_dir = f"/proc/{pid}/fd"
+    try:
+        fds = os.listdir(fd_dir)
+    except OSError:
+        return None
+    out: list[tuple[str, str | None]] = []
+    for fd in fds:
+        try:
+            path = os.readlink(f"{fd_dir}/{fd}")
+        except OSError:
+            continue
+        if not path.startswith("/") or path.startswith(("/dev/", "/proc/", "/sys/")) or path.endswith(" (deleted)"):
+            continue  # sockets, pipes, anon inodes, devices
+        mode = None
+        try:
+            with open(f"/proc/{pid}/fdinfo/{fd}") as fi:
+                flags = next((int(x.split()[1], 8) for x in fi if x.startswith("flags:")), None)
+            if flags is not None:
+                mode = {os.O_RDONLY: "r", os.O_WRONLY: "w", os.O_RDWR: "r+"}.get(flags & os.O_ACCMODE)
+                if mode == "w" and flags & os.O_APPEND:
+                    mode = "a"
+        except (OSError, ValueError):
+            pass
+        out.append((path, mode))
+    return out
+
+
 class AgentMatcher:
     """`name=pattern`: a process whose name or command line contains pattern is the root of that agent."""
 
@@ -64,7 +95,13 @@ class AgentMatcher:
 
     def root_agent(self, p: psutil.Process) -> str | None:
         try:
-            text = f"{p.name()} {' '.join(p.cmdline())}"
+            name = p.name()
+        except (psutil.Error, OSError):
+            return None
+        try:
+            text = f"{name} {' '.join(p.cmdline())}"
+        except psutil.AccessDenied:
+            text = name  # another user's process: its command line is hidden, but a name rule can still match
         except (psutil.Error, OSError):
             return None
         return next((name for name, pat in self.rules if pat in text), None)
@@ -76,7 +113,9 @@ class HostWatch:
         self.matcher, self.emit_raw, self.key = AgentMatcher(agents), emit, key
         self.watch, self.configs = [Path(w) for w in watch], [Path(c) for c in configs]
         self.host = host_id or socket.gethostname()
-        self.instance = f"{SOURCE}@{self.host}:{os.getpid()}"
+        # v1: a random start nonce, so a restarted collector that gets the same pid (e.g. pid 1 in a container)
+        # starts a new sequence stream instead of reusing numbers the server has already seen
+        self.instance = f"{SOURCE}@{self.host}:{os.getpid()}:{secrets.token_hex(4)}"
         self.seq = itertools.count(1)
         self.interval, self.heartbeat_s = interval, heartbeat_s
         self.owner: dict[int, str] = {}            # pid -> agent name for every process in an agent tree
@@ -84,8 +123,15 @@ class HostWatch:
         self.opened: set[tuple[int, str]] = set()
         self.files = self._snapshot()
         self.hashes = {c: self._hash(c) for c in self.configs}
-        self.counts = {"events": 0, "errors": 0, "polls": 0}
+        self.counts = {"events": 0, "errors": 0, "polls": 0, "denied": 0}  # denied: inspections refused (permissions)
         self.lock = threading.Lock()
+        # the collector's own process and its ancestors (a shell, su, a service manager) carry the --agent
+        # patterns on their command lines; without this they would be reported as agent processes
+        self.own: set[int] = {os.getpid()}
+        try:
+            self.own.update(a.pid for a in psutil.Process().parents())
+        except (psutil.Error, OSError):
+            pass
         self._scan(initial=True)
 
     # ------------------------------------------------------------------ emit
@@ -116,7 +162,7 @@ class HostWatch:
     def _scan(self, initial: bool = False) -> None:
         alive: dict[int, psutil.Process] = {p.pid: p for p in psutil.process_iter()}
         for pid, p in alive.items():
-            if pid in self.owner:
+            if pid in self.owner or pid in self.own:
                 continue
             agent = self.matcher.root_agent(p)
             if agent is None:
@@ -130,11 +176,23 @@ class HostWatch:
             if initial:
                 continue
             try:
-                cmd = " ".join(p.cmdline()) or p.name()
-                self.emit(agent, "process", "process_start", cmd, "exec", f"new process {pid} ({p.name()})",
-                          pid=pid, ppid=p.ppid(), ancestry=self._ancestry(p), user=p.username())
+                name, ppid = p.name(), p.ppid()
             except (psutil.Error, OSError):
                 self.counts["errors"] += 1
+                continue
+            try:
+                cmd = " ".join(p.cmdline()) or name
+            except psutil.AccessDenied:
+                cmd = name  # report the start with what is visible instead of dropping it
+                self.counts["denied"] += 1
+            except (psutil.Error, OSError):
+                cmd = name
+            try:
+                user = p.username()
+            except (psutil.Error, OSError):
+                user = None
+            self.emit(agent, "process", "process_start", cmd, "exec", f"new process {pid} ({name})",
+                      pid=pid, ppid=ppid, ancestry=self._ancestry(p), user=user)
         for pid in [x for x in self.owner if x not in alive]:
             agent = self.owner.pop(pid)
             self.emit(agent, "process", "process_exit", str(pid), "exit", f"process {pid} exited", pid=pid)
@@ -147,19 +205,26 @@ class HostWatch:
             if p is None:
                 continue
             try:
-                handles = p.open_files()
-            except (psutil.Error, OSError):
-                continue  # not permitted for this process: stated in CAPABILITIES
-            for h in handles:
-                if (pid, h.path) in self.opened:
+                handles = [(h.path, getattr(h, "mode", None)) for h in p.open_files()]  # mode: Linux only
+            except psutil.AccessDenied:
+                # psutil gives up on the whole process if any one descriptor points at a path this user cannot
+                # stat (seen in the v1 native Linux run: an agent whose stdout went to an unreadable log hid
+                # every read). On Linux, read the descriptors directly and skip only the ones we cannot see.
+                handles = _proc_fds(pid)
+                if handles is None:
+                    self.counts["denied"] += 1  # not permitted for this process; counted, not silent
                     continue
-                self.opened.add((pid, h.path))
-                mode = getattr(h, "mode", None)  # Linux only
+            except (psutil.Error, OSError):
+                continue
+            for path, mode in handles:
+                if (pid, path) in self.opened:
+                    continue
+                self.opened.add((pid, path))
                 if mode and mode != "r":
                     continue  # writes are reported by the directory diff
                 kind = "file_read" if mode == "r" else "file_open"
-                self.emit(agent, "file", kind, h.path, "read" if mode == "r" else "open",
-                          f"process {pid} holds {h.path} open" + (" for reading" if mode == "r" else ""),
+                self.emit(agent, "file", kind, path, "read" if mode == "r" else "open",
+                          f"process {pid} holds {path} open" + (" for reading" if mode == "r" else ""),
                           pid=pid, mode=mode or "unknown", attribution="process", observed_via="open_files_poll")
         self.opened = {(pid, path) for pid, path in self.opened if pid in alive}
 
@@ -170,8 +235,11 @@ class HostWatch:
                 continue
             try:
                 conns = p.net_connections(kind="inet")
+            except psutil.AccessDenied:
+                self.counts["denied"] += 1  # not permitted for this process; counted, not silent
+                continue
             except (psutil.Error, OSError):
-                continue  # not permitted for this process: stated in CAPABILITIES
+                continue
             for c in conns:
                 if not c.raddr:
                     continue
@@ -258,7 +326,12 @@ class HostWatch:
                   capabilities=CAPABILITIES, counters={**self.counts,
                                                        "dropped_unsent": int(getattr(self.emit_raw, "dropped", 0))},
                   heartbeat_s=self.heartbeat_s,
-                  agents=sorted(set(self.owner.values())))
+                  agents=sorted(set(self.owner.values())),
+                  # v1 health: delivery state as the collector sees it, its version and configuration (no secrets)
+                  delivery=dict(getattr(self.emit_raw, "state", {}) or {"mode": "stdout"}),
+                  version=__version__, platform=sys.platform,
+                  config={"interval_s": self.interval, "watch_dirs": len(self.watch), "config_files": len(self.configs),
+                          "agent_rules": len(self.matcher.rules), "signed": self.key is not None})
 
     def poll(self) -> None:
         self.counts["polls"] += 1
@@ -293,6 +366,10 @@ def http_emitter(url: str, token: str, batch: int = 50, max_age_s: float = 2.0, 
     """
     buf: list[dict[str, Any]] = []
     oldest: list[float] = []  # enqueue time of buf[0], if any
+    # v1: delivery health reported in each heartbeat (the heartbeat itself is sent only once delivery works again,
+    # so the server sees the failures that happened while it was unreachable)
+    state: dict[str, Any] = {"mode": "http", "queue_depth": 0, "delivery_failures": 0, "consecutive_failures": 0,
+                             "connected": None, "last_success_wall": None, "last_error": None}
 
     def flush() -> None:
         if not buf:
@@ -303,10 +380,17 @@ def http_emitter(url: str, token: str, batch: int = 50, max_age_s: float = 2.0, 
         try:
             urllib.request.urlopen(req, timeout=10).read()
             del buf[:500]
-        except OSError:
+            state.update(connected=True, consecutive_failures=0, last_success_wall=round(time.time(), 3))
+        except OSError as exc:
             over = max(0, len(buf) - 5000)
             del buf[:over]  # keep at most 5000 pending; the dropped ones show up as a seq gap
             emit.dropped += over  # type: ignore[attr-defined]  # reported in the next heartbeat
+            # the error class and HTTP status only: never the URL's credentials or the token
+            code = getattr(exc, "code", None)
+            state.update(connected=False, last_error=f"{type(exc).__name__}{f' {code}' if code else ''}",
+                         delivery_failures=state["delivery_failures"] + 1,
+                         consecutive_failures=state["consecutive_failures"] + 1)
+        state["queue_depth"] = len(buf)
         oldest[:] = [clock()] if buf else []  # retry pending events after another max_age_s, not every poll
 
     def emit(raw: dict[str, Any]) -> None:
@@ -322,6 +406,7 @@ def http_emitter(url: str, token: str, batch: int = 50, max_age_s: float = 2.0, 
     emit.flush = flush  # type: ignore[attr-defined]
     emit.tick = tick  # type: ignore[attr-defined]
     emit.dropped = 0  # type: ignore[attr-defined]
+    emit.state = state  # type: ignore[attr-defined]
     return emit
 
 
@@ -346,6 +431,14 @@ def main() -> None:
         def emit(raw: dict[str, Any]) -> None:
             print(json.dumps(raw), flush=True)
     stop = threading.Event()
+    # v1: a service manager stops the collector with SIGTERM; stop the loop and flush what is buffered instead
+    # of dying with events still in memory
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    if hasattr(signal, "SIGBREAK"):
+        # Windows: Ctrl-Break (and service wrappers that send it) killed the process before the final flush,
+        # losing buffered events (exit 0xC000013A in the v1 Windows run). Stop the loop and flush instead.
+        signal.signal(signal.SIGBREAK, lambda *_: stop.set())
     try:
         HostWatch(a.agent, a.watch, a.config, emit, key, interval=a.interval).run(stop, a.duration)
     except KeyboardInterrupt:

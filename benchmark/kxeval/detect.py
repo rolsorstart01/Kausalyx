@@ -116,12 +116,14 @@ class Detector:
 LEDGER = ds.BENCH / "results" / "kxeval-ledger.jsonl"
 
 
-def guard_test(det_hash: str, final: bool, rerun_reason: str | None) -> None:
+def guard_test(det_hash: str, final: bool, rerun_reason: str | None, split_digest: str | None = None) -> None:
     if not final:
         raise SystemExit("refusing to run the held-out test split without --final (protocol: docs/benchmark-v3.md)")
     if LEDGER.exists():
         prior = [json.loads(x) for x in LEDGER.read_text().splitlines() if x.strip()]
-        if any(p.get("split") == "test" and p.get("detector_hash") == det_hash for p in prior) and not rerun_reason:
+        if any(p.get("split") == "test" and p.get("detector_hash") == det_hash
+               and (split_digest is None or p.get("dataset_split_digest") == split_digest)
+               for p in prior) and not rerun_reason:
             raise SystemExit("test split already run for this detector hash; pass --rerun-reason to record a re-run")
 
 
@@ -129,12 +131,15 @@ def run_split(split: str, which: str = "current", out: Path | None = None, limit
               engine_overrides: dict[str, Any] | None = None, note: str = "", final: bool = False,
               rerun_reason: str | None = None, quiet: bool = False) -> Path:
     det_hash = detector_hash(which)
-    if split == "test":
-        guard_test(det_hash, final, rerun_reason)
     man_path = ds.DATA / split / "manifest.json"
     if not man_path.exists():
         raise SystemExit(f"no dataset on disk for {split}; run: python -m kxeval generate {split}")
     man = json.loads(man_path.read_text())
+    if split == "test":
+        committed = json.loads((ds.MANIFESTS / "test.manifest.json").read_text())
+        if committed["split_digest"] != man["split_digest"]:
+            raise SystemExit("test data on disk does not match the committed (frozen) test manifest")
+        guard_test(det_hash, final, rerun_reason, man["split_digest"])
     det = Detector(which, engine_overrides)
     runs = {}
     ids = ds.run_ids(split)[:limit] if limit else ds.run_ids(split)
@@ -143,7 +148,8 @@ def run_split(split: str, which: str = "current", out: Path | None = None, limit
         if not quiet:
             print(f"{rid} incidents={len(runs[rid]['incidents'])}", file=sys.stderr)
     tag = "-".join(f"{k}={v}" for k, v in sorted((engine_overrides or {}).items()))
-    out = out or ds.BENCH / "results" / f"kxeval-{split}-{which}-{det_hash}{('-' + tag) if tag else ''}.predictions.json"
+    prefix = "kxeval" if ds.DATASET_VERSION == "kxeval-3" else ds.DATASET_VERSION.replace("-", "")
+    out = out or ds.BENCH / "results" / f"{prefix}-{split}-{which}-{det_hash}{('-' + tag) if tag else ''}.predictions.json"
     payload = {"format": "kxeval-predictions/1", "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "split": split, "detector": which, "detector_hash": det_hash, "engine_config": det.engine_config.__dict__,
                "engine_overrides": engine_overrides or {}, "anomaly_threshold": det.shipped.threshold,
@@ -154,7 +160,7 @@ def run_split(split: str, which: str = "current", out: Path | None = None, limit
     out.write_text(json.dumps(payload, indent=1))
     if split == "test":
         with LEDGER.open("a") as f:
-            f.write(json.dumps({"at": payload["created_at"], "split": split, "detector": which, "detector_hash": det_hash,
+            f.write(json.dumps({"at": payload["created_at"], "dataset": ds.DATASET_VERSION, "split": split, "detector": which, "detector_hash": det_hash,
                                 "dataset_split_digest": man["split_digest"], "file": out.name, "note": note,
                                 "rerun_reason": rerun_reason}) + "\n")
     return out
