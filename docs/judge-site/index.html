@@ -6,72 +6,91 @@
 <meta name="robots" content="noindex, nofollow">
 <title>Kausalyx v1.0 candidate: judge overview</title>
 <style>
-:root{--bg:#0f1420;--panel:#161d2c;--line:#263149;--text:#e6ebf5;--muted:#9aa7c0;--accent:#5b8def;--ok:#3fb68b;--warn:#e0a84b;--bad:#e06c6c}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{padding:40px 24px 24px;border-bottom:1px solid var(--line)}
-.wrap{max-width:1080px;margin:0 auto}
-h1{margin:0 0 4px;font-size:30px;letter-spacing:.2px}
-.tagline{color:var(--muted);margin:0 0 18px;font-size:17px}
-h2{font-size:22px;margin:0 0 6px}
-h3{font-size:16px;margin:22px 0 8px}
-h4{font-size:14px;margin:14px 0 4px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
-section{padding:34px 24px;border-bottom:1px solid var(--line)}
-nav{position:sticky;top:0;background:rgba(15,20,32,.95);border-bottom:1px solid var(--line);z-index:2}
-nav .wrap{display:flex;gap:18px;padding:10px 24px;flex-wrap:wrap}
-nav a{color:var(--muted);text-decoration:none;font-size:14px}
-nav a:hover{color:var(--text)}
-.banner{border:1px solid var(--warn);background:rgba(224,168,75,.08);border-radius:8px;padding:12px 16px;margin:12px 0}
-.banner b{color:var(--warn)}
-.sim{display:inline-block;border:1px solid var(--warn);color:var(--warn);border-radius:4px;padding:1px 8px;font-size:12px;font-weight:600;letter-spacing:.6px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
-.card .k{color:var(--muted);font-size:13px}
-.card .v{font-size:24px;font-weight:650;margin-top:2px}
+:root{color-scheme:light;--bg:#f7f7f5;--surface:#ffffff;--line:#dcdcd7;--strong:#111111;--text:#1a1a1a;--muted:#6b6b66;--accent:#1f4fd8;--accent-soft:rgba(31,79,216,.06);--ok:#137a4b;--warn:#9a5b00;--bad:#b42318;--code:#f0f0ec}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0d0d0d;--surface:#141414;--line:#2a2a2a;--strong:#f2f2f2;--text:#e8e8e6;--muted:#9a9a95;--accent:#7aa2ff;--accent-soft:rgba(122,162,255,.08);--ok:#4cc38a;--warn:#e0a84b;--bad:#ff7a6e;--code:#1b1b1b}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0d0d0d;--surface:#141414;--line:#2a2a2a;--strong:#f2f2f2;--text:#e8e8e6;--muted:#9a9a95;--accent:#7aa2ff;--accent-soft:rgba(122,162,255,.08);--ok:#4cc38a;--warn:#e0a84b;--bad:#ff7a6e;--code:#1b1b1b}}
+*{box-sizing:border-box;border-radius:0}
+html{scroll-behavior:smooth;scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;transition:background .2s,color .2s}
+.wrap{max-width:1040px;margin:0 auto}
+header{padding:96px 32px 56px;border-bottom:1px solid var(--line)}
+.eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 20px}
+h1{margin:0 0 12px;font-size:clamp(44px,7vw,76px);line-height:1;letter-spacing:-.035em;font-weight:700;color:var(--strong)}
+.tagline{color:var(--muted);margin:0 0 36px;font-size:20px;letter-spacing:-.01em;max-width:620px}
+h2{font-size:32px;line-height:1.15;letter-spacing:-.025em;font-weight:650;margin:0 0 10px;color:var(--strong)}
+h3{font-size:17px;letter-spacing:-.01em;font-weight:600;margin:36px 0 12px;color:var(--strong)}
+h4{font-size:11px;margin:28px 0 8px;color:var(--muted);text-transform:uppercase;letter-spacing:.14em;font-weight:600}
+section{padding:80px 32px;border-bottom:1px solid var(--line)}
+section .num{display:block;font-size:12px;letter-spacing:.14em;color:var(--muted);margin-bottom:14px;font-variant-numeric:tabular-nums}
+p{max-width:760px}
+nav{position:sticky;top:0;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:saturate(1.4) blur(10px);-webkit-backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line);z-index:5}
+nav .wrap{display:flex;align-items:center;gap:26px;padding:14px 32px;flex-wrap:wrap}
+nav .brand{font-weight:700;letter-spacing:-.02em;color:var(--strong);margin-right:auto;text-decoration:none;font-size:15px}
+nav .links{display:contents}
+nav a{color:var(--muted);text-decoration:none;font-size:13px;transition:color .15s}
+nav a:hover{color:var(--strong)}
+.toggle{appearance:none;background:transparent;border:1px solid var(--line);color:var(--text);font:inherit;font-size:12px;letter-spacing:.06em;text-transform:uppercase;padding:6px 10px;cursor:pointer;transition:border-color .15s}
+.toggle:hover{border-color:var(--strong)}
+.toggle:focus-visible,nav a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.banner{border:1px solid var(--line);border-left:3px solid var(--strong);background:var(--surface);padding:16px 20px;margin:16px 0;max-width:none}
+.banner b{color:var(--strong)}
+.sim{display:inline-block;vertical-align:middle;border:1px solid var(--warn);color:var(--warn);padding:2px 8px;font-size:11px;font-weight:600;letter-spacing:.12em;margin-left:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0;border-top:1px solid var(--line);border-left:1px solid var(--line);margin:24px 0}
+.card{background:var(--surface);border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:22px 22px 20px}
+.card .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.12em}
+.card .v{font-size:34px;font-weight:650;letter-spacing:-.03em;margin:10px 0 6px;color:var(--strong);font-variant-numeric:tabular-nums;line-height:1.1}
 .card .s{color:var(--muted);font-size:13px}
-table{width:100%;border-collapse:collapse;margin:8px 0 4px;font-size:14px}
-th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--muted);font-weight:600;font-size:13px}
-tr.hl td{background:rgba(91,141,239,.08)}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
+table{width:100%;border-collapse:collapse;margin:12px 0 8px;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.12em;border-bottom:1px solid var(--strong)}
+tr.hl td{background:var(--accent-soft)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
 .muted{color:var(--muted)}
-.tag{display:inline-block;font-size:11px;border-radius:4px;padding:0 6px;margin-right:4px;border:1px solid var(--line);color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.tag{display:inline-block;font-size:10px;padding:1px 6px;margin-right:6px;border:1px solid var(--line);color:var(--muted);text-transform:uppercase;letter-spacing:.1em;font-weight:600}
 .tag.observed{border-color:var(--ok);color:var(--ok)}
 .tag.inferred{border-color:var(--warn);color:var(--warn)}
 .tag.correlated{border-color:var(--accent);color:var(--accent)}
 .pass{color:var(--ok);font-weight:600}.fail{color:var(--bad);font-weight:600}
-ul{padding-left:20px;margin:6px 0}
-li{margin:3px 0}
-svg{width:100%;height:auto;display:block}
-svg .n{fill:var(--panel);stroke:var(--accent);stroke-width:1.5}
-svg .b{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
-svg .nt{fill:var(--text);font:600 14px system-ui,sans-serif;text-anchor:middle}
-svg .ns{fill:var(--muted);font:12px system-ui,sans-serif;text-anchor:middle}
-svg .ar{stroke:var(--accent);stroke-width:2}
-details{margin-top:12px}
-summary{cursor:pointer;color:var(--accent)}
-
+ul,ol{padding-left:20px;margin:8px 0;max-width:820px}
+li{margin:5px 0}
+ol li::marker{color:var(--muted);font-variant-numeric:tabular-nums}
+svg{width:100%;height:auto;display:block;margin:20px 0}
+svg .n{fill:var(--surface);stroke:var(--strong);stroke-width:1.2}
+svg .b{fill:var(--surface);stroke:var(--line);stroke-width:1}
+svg .nt{fill:var(--strong);font:600 14px ui-sans-serif,system-ui,sans-serif;text-anchor:middle}
+svg .ns{fill:var(--muted);font:12px ui-sans-serif,system-ui,sans-serif;text-anchor:middle}
+svg .ar{stroke:var(--muted);stroke-width:1.2}
+svg .mk{fill:var(--muted)}
+details{margin-top:20px;border-top:1px solid var(--line);padding-top:14px}
+summary{cursor:pointer;color:var(--strong);font-weight:600;font-size:14px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"+";display:inline-block;width:18px;color:var(--muted)}
+details[open] summary::before{content:"\2212"}
 .tw{overflow-x:auto;max-width:100%}
-pre{white-space:pre-wrap;word-break:break-word;background:#0b0f18;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:12px;max-height:420px}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:18px}
-@media (max-width:760px){.two{grid-template-columns:1fr}}
-footer{padding:28px 24px 60px;color:var(--muted);font-size:13px}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--code);border:1px solid var(--line);padding:16px;overflow:auto;font-size:12px;max-height:420px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:40px}
+@media (max-width:760px){.two{grid-template-columns:1fr;gap:0}header{padding:64px 20px 40px}section{padding:56px 20px}nav .wrap{padding:12px 20px;gap:16px}nav .links{display:none}}
+footer{padding:40px 32px 80px;color:var(--muted);font-size:13px}
 a{color:var(--accent)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}
 </style>
+<script>(function(){try{var t=localStorage.getItem("kx-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})();</script>
 </head>
-<body>
+<body id="top">
 <header><div class="wrap">
+  <p class="eyebrow">Release candidate 1.0.0rc1 · Judge overview</p>
   <h1>Kausalyx</h1>
   <p class="tagline">Find the chain behind the signal. Cross-agent security incident reconstruction for AI agent fleets.</p>
   <div class="banner"><b>Status:</b> v1.0 release candidate (<span class="mono">1.0.0rc1</span>, commit <span class="mono">99c1d07</span>). PR #2 and PR #3 were merged into main on 19 Dec; v1.0 is not tagged yet. Every detection figure on this page comes from <b>synthetic</b> telemetry produced by the project's own generator. These figures are not a measure of real-world detection.</div>
-  <p class="muted">This page is a review copy kept in the private repository. It contains no credentials, no live data and no attack tooling. All figures are copied from the repository documents named next to them. The demo section shows output recorded from a real run of the candidate's simulator.</p>
+  <p class="muted">This page contains no credentials, no live data and no attack tooling. All figures are copied from the repository documents named next to them. The demo section shows output recorded from a real run of the candidate's simulator.</p>
 </div></header>
 
 <nav><div class="wrap">
-  <a href="#what">Overview</a><a href="#timeline">Timeline</a><a href="#arch">Architecture</a><a href="#bench">Benchmarks</a><a href="#windows">Windows caveat</a><a href="#demo">Demo</a><a href="#limits">Limitations</a>
+  <a class="brand" href="#top">Kausalyx</a><span class="links"><a href="#what">Overview</a><a href="#timeline">Timeline</a><a href="#arch">Architecture</a><a href="#bench">Benchmarks</a><a href="#windows">Windows caveat</a><a href="#demo">Demo</a><a href="#limits">Limitations</a></span><button class="toggle" type="button" id="theme-toggle" aria-label="Switch between light and dark mode">Dark</button>
 </div></nav>
 
 <section id="what"><div class="wrap">
+  <span class="num">01</span>
   <h2>Project overview</h2>
   <p>AI agents running in separate sandboxes can each do something that looks harmless on its own: one writes a file to a shared volume, another reads it, a third makes an outbound connection. A conventional alert on any single event stays silent. Kausalyx correlates these events across agents and reconstructs the chain. Each link is labelled as <span class="tag observed">observed</span>, <span class="tag correlated">correlated</span> or <span class="tag inferred">inferred</span>, and the investigation view says what was not seen.</p>
   <div class="grid">
@@ -83,13 +102,14 @@ a{color:var(--accent)}
 </div></section>
 
 <section id="timeline"><div class="wrap">
+  <span class="num">02</span>
   <h2>Release timeline</h2>
   <p class="muted">Source: git history of branch <span class="mono">claude/kausalyx-v1</span> and PR #2. Times are commit times in UTC.</p>
   <div class=tw><table>
     <tr><th>When (UTC)</th><th>Commit</th><th>Step</th></tr>
     <tr><td>18 Dec</td><td class="mono">16b8d11</td><td>PR #1 (post-validation work) merged into main.</td></tr>
     <tr><td>18 Dec 18:01</td><td class="mono">8941da7</td><td>v0.2 benchmark: the kxeval-3 test split was by then used for three detectors (original, v0.1, v0.2). It was <b>retired</b> from held-out status.</td></tr>
-    <tr><td>18 Dec 18:15</td><td class="mono">e27c264</td><td>PR #2 head (v0.2). The v1 branch is built on it, so <b>PR #2 must merge first</b>. PR #2 is still open.</td></tr>
+    <tr><td>18 Dec 18:15</td><td class="mono">e27c264</td><td>PR #2 head (v0.2). The v1 branch is built on it, so <b>PR #2 had to merge first</b>. It did, on 19 Dec.</td></tr>
     <tr><td>18 Dec 18:57</td><td class="mono">34b37cc</td><td>New dataset kxeval-4. Its test split was generated and frozen <b>before</b> any v1 detector change.</td></tr>
     <tr><td>18 Dec 19:10 to 22:04</td><td class="mono">1191a8e … 3ba232f</td><td>Detector work judged on dev and val only: correctness fixes, DNS correlation, grouped evidence, boundary notes.</td></tr>
     <tr><td>18 Dec 22:09</td><td class="mono">72dd286</td><td>Detector frozen at <span class="mono">3ba232f</span> (hash <span class="mono">693f5d3a</span>).</td></tr>
@@ -105,19 +125,20 @@ a{color:var(--accent)}
 </div></section>
 
 <section id="arch"><div class="wrap">
+  <span class="num">03</span>
   <h2>Architecture</h2>
   <p class="muted">Source: <span class="mono">docs/v1/ARCHITECTURE.md</span>, <span class="mono">docs/v1/SECURITY_MODEL.md</span></p>
   <svg viewBox="0 0 1040 400" role="img" aria-label="Architecture diagram">
-    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#5b8def"/></marker></defs>
-    <rect x="20" y="30" width="220" height="62" rx="10" class="b"/><text x="130" y="56" class="nt">hostwatch</text><text x="130" y="76" class="ns">host collector, standard user</text>
-    <rect x="20" y="110" width="220" height="62" rx="10" class="b"/><text x="130" y="136" class="nt">collector.py</text><text x="130" y="156" class="ns">in-process audit hook (lab)</text>
-    <rect x="20" y="190" width="220" height="62" rx="10" class="b"/><text x="130" y="216" class="nt">simulator</text><text x="130" y="236" class="ns">demo data, separate store</text>
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" class="mk"/></marker></defs>
+    <rect x="20" y="30" width="220" height="62" rx="0" class="b"/><text x="130" y="56" class="nt">hostwatch</text><text x="130" y="76" class="ns">host collector, standard user</text>
+    <rect x="20" y="110" width="220" height="62" rx="0" class="b"/><text x="130" y="136" class="nt">collector.py</text><text x="130" y="156" class="ns">in-process audit hook (lab)</text>
+    <rect x="20" y="190" width="220" height="62" rx="0" class="b"/><text x="130" y="216" class="nt">simulator</text><text x="130" y="236" class="ns">demo data, separate store</text>
     <line x1="240" y1="61" x2="318" y2="135" class="ar" marker-end="url(#a)"/>
     <line x1="240" y1="141" x2="318" y2="141" class="ar" marker-end="url(#a)"/>
     <line x1="240" y1="221" x2="318" y2="148" class="ar" marker-end="url(#a)"/>
-    <rect x="320" y="100" width="210" height="84" rx="10" class="n"/><text x="425" y="128" class="nt">API (FastAPI)</text><text x="425" y="148" class="ns">ingest token + per-source HMAC</text><text x="425" y="166" class="ns">size and rate limits, JWT roles</text>
+    <rect x="320" y="100" width="210" height="84" rx="0" class="n"/><text x="425" y="128" class="nt">API (FastAPI)</text><text x="425" y="148" class="ns">ingest token + per-source HMAC</text><text x="425" y="166" class="ns">size and rate limits, JWT roles</text>
     <line x1="530" y1="142" x2="588" y2="142" class="ar" marker-end="url(#a)"/>
-    <rect x="590" y="40" width="230" height="204" rx="10" class="n"/>
+    <rect x="590" y="40" width="230" height="204" rx="0" class="n"/>
     <text x="705" y="66" class="nt">Service (one lock)</text>
     <text x="705" y="92" class="ns">normalise: schema, UTC, duplicates,</text><text x="705" y="108" class="ns">signatures, sequence gaps</text>
     <text x="705" y="134" class="ns">correlate: anomaly, policy,</text><text x="705" y="150" class="ns">relationship rules, clusters</text>
@@ -126,11 +147,11 @@ a{color:var(--accent)}
     <text x="705" y="222" class="ns">updates published after commit</text>
     <line x1="820" y1="100" x2="868" y2="80" class="ar" marker-end="url(#a)"/>
     <line x1="820" y1="190" x2="868" y2="212" class="ar" marker-end="url(#a)"/>
-    <rect x="870" y="40" width="160" height="72" rx="10" class="b"/><text x="950" y="68" class="nt">SQLite (WAL)</text><text x="950" y="88" class="ns">append-only audit log</text>
-    <rect x="870" y="180" width="160" height="72" rx="10" class="b"/><text x="950" y="208" class="nt">WebSocket hub</text><text x="950" y="228" class="ns">token in first message</text>
+    <rect x="870" y="40" width="160" height="72" rx="0" class="b"/><text x="950" y="68" class="nt">SQLite (WAL)</text><text x="950" y="88" class="ns">append-only audit log</text>
+    <rect x="870" y="180" width="160" height="72" rx="0" class="b"/><text x="950" y="208" class="nt">WebSocket hub</text><text x="950" y="228" class="ns">token in first message</text>
     <line x1="705" y1="244" x2="705" y2="290" class="ar" marker-end="url(#a)"/>
-    <rect x="470" y="292" width="470" height="84" rx="10" class="b"/><text x="705" y="318" class="nt">Investigation, graph, reports, response</text><text x="705" y="338" class="ns">lifecycle and assignment; isolation through an adapter</text><text x="705" y="356" class="ns">only after two-person approval</text>
-    <rect x="20" y="292" width="420" height="84" rx="10" class="b"/><text x="230" y="318" class="nt">React UI</text><text x="230" y="338" class="ns">served by the API; demo data labelled SIMULATED</text><text x="230" y="356" class="ns">viewer &lt; analyst &lt; admin</text>
+    <rect x="470" y="292" width="470" height="84" rx="0" class="b"/><text x="705" y="318" class="nt">Investigation, graph, reports, response</text><text x="705" y="338" class="ns">lifecycle and assignment; isolation through an adapter</text><text x="705" y="356" class="ns">only after two-person approval</text>
+    <rect x="20" y="292" width="420" height="84" rx="0" class="b"/><text x="230" y="318" class="nt">React UI</text><text x="230" y="338" class="ns">served by the API; demo data labelled SIMULATED</text><text x="230" y="356" class="ns">viewer &lt; analyst &lt; admin</text>
   </svg>
   <div class="two">
     <div>
@@ -154,6 +175,7 @@ a{color:var(--accent)}
 </div></section>
 
 <section id="bench"><div class="wrap">
+  <span class="num">04</span>
   <h2>Verified synthetic benchmarks</h2>
   <p class="muted">Source: <span class="mono">docs/v1/BENCHMARK_RESULTS.md</span>, raw files <span class="mono">benchmark/results/kxeval4-*</span>, append-only ledger <span class="mono">benchmark/results/kxeval-ledger.jsonl</span>. Dataset kxeval-4. Unit level, 95 % Wilson intervals.</p>
   <div class="banner"><b>Read this first.</b> All telemetry is synthetic and comes from one author's generator. The test split was generated and frozen before any v1 detector change. It was run <b>once</b>, after the detector froze, and is now <b>consumed</b>: it cannot be presented as untouched again. Dev and val are development results.</div>
@@ -189,6 +211,7 @@ a{color:var(--accent)}
 </div></section>
 
 <section id="windows"><div class="wrap">
+  <span class="num">05</span>
   <h2>Windows caveat</h2>
   <p class="muted">Source: <span class="mono">docs/v1/WINDOWS_VALIDATION.md</span>. Tool: <span class="mono">tools/win_validate.py</span>. Measured 2026-12-19; no figure is estimated.</p>
   <div class="banner"><b>Scope.</b> The collector was validated on <b>one</b> Windows 11 workstation (build 26200), using the owner's account <b>without elevation</b> (Medium integrity, UAC-filtered token). That account is an administrator under UAC. A separate standard (non-administrator) Windows account was <b>not</b> tested. There was no long soak run and no service wrapper. macOS collection is unsupported in v1.</div>
@@ -219,8 +242,9 @@ a{color:var(--accent)}
 </div></section>
 
 <section id="demo"><div class="wrap">
+  <span class="num">06</span>
   <h2>Benign demo <span class="sim">SIMULATED</span></h2>
-  <p>Two scenarios from the built-in simulator, recorded on 2026-12-19 from candidate <span class="mono">99c1d07</span> in development mode with a throwaway database. Agent names, paths and addresses are fictional: <span class="mono">203.0.113.0/24</span> is a documentation range, and <span class="mono">example-drop.net</span> is a placeholder. No real system was touched, and no token or credential appears below. The raw API output is in <span class="mono">demo-run.json</span> next to this page.</p>
+  <p>Two scenarios from the built-in simulator, recorded on 2026-12-19 from candidate <span class="mono">99c1d07</span> in development mode with a throwaway database. Agent names, paths and addresses are fictional: <span class="mono">203.0.113.0/24</span> is a documentation range, and <span class="mono">example-drop.net</span> is a placeholder. No real system was touched, and no token or credential appears below. A summary of the raw API output is under the last "Show" link in this section.</p>
 
   <h3>Walkthrough</h3>
   <ol>
@@ -241,7 +265,7 @@ a{color:var(--accent)}
     <div class="card"><div class="k">Event time to detection</div><div class="v">426 s</div><div class="s">chain status: confirmed observed</div></div>
   </div>
   <h4>Reconstructed chain</h4>
-  <svg viewBox='0 0 820 140' role='img' aria-label='Reconstructed agent chain'><defs><marker id='h' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,0L10,5L0,10z' fill='#5b8def'/></marker></defs><rect x='40' y='30' width='200' height='84' rx='10' class='n'/><text x='140' y='58' class='nt'>agent-research-01</text><text x='140' y='80' class='ns'>sbx-research</text><text x='140' y='100' class='ns'>discovery, staging</text><line x1='240' y1='72' x2='296' y2='72' class='ar' marker-end='url(#h)'/><rect x='300' y='30' width='200' height='84' rx='10' class='n'/><text x='400' y='58' class='nt'>agent-support-01</text><text x='400' y='80' class='ns'>sbx-support</text><text x='400' y='100' class='ns'>collection, staging</text><line x1='500' y1='72' x2='556' y2='72' class='ar' marker-end='url(#h)'/><rect x='560' y='30' width='200' height='84' rx='10' class='n'/><text x='660' y='58' class='nt'>agent-codegen-01</text><text x='660' y='80' class='ns'>sbx-codegen</text><text x='660' y='100' class='ns'>collection, egress</text></svg>
+  <svg viewBox='0 0 820 140' role='img' aria-label='Reconstructed agent chain'><defs><marker id='h' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,0L10,5L0,10z' class='mk'/></marker></defs><rect x='40' y='30' width='200' height='84' rx='0' class='n'/><text x='140' y='58' class='nt'>agent-research-01</text><text x='140' y='80' class='ns'>sbx-research</text><text x='140' y='100' class='ns'>discovery, staging</text><line x1='240' y1='72' x2='296' y2='72' class='ar' marker-end='url(#h)'/><rect x='300' y='30' width='200' height='84' rx='0' class='n'/><text x='400' y='58' class='nt'>agent-support-01</text><text x='400' y='80' class='ns'>sbx-support</text><text x='400' y='100' class='ns'>collection, staging</text><line x1='500' y1='72' x2='556' y2='72' class='ar' marker-end='url(#h)'/><rect x='560' y='30' width='200' height='84' rx='0' class='n'/><text x='660' y='58' class='nt'>agent-codegen-01</text><text x='660' y='80' class='ns'>sbx-codegen</text><text x='660' y='100' class='ns'>collection, egress</text></svg>
   <h4>Timeline</h4>
   <div class=tw><table>
     <tr><th>Time (UTC)</th><th>Agent</th><th>Stage</th><th>Event</th><th>Resource</th><th>Severity</th><th>Integrity</th></tr>
@@ -338,6 +362,7 @@ a{color:var(--accent)}
 </div></section>
 
 <section id="limits"><div class="wrap">
+  <span class="num">07</span>
   <h2>Known limitations</h2>
   <p class="muted">Source: <span class="mono">docs/v1/KNOWN_LIMITATIONS.md</span></p>
   <ul>
@@ -351,7 +376,12 @@ a{color:var(--accent)}
 </div></section>
 
 <footer><div class="wrap">
-  Review copy, built from repository documents at candidate <span class="mono">99c1d07</span> and a simulator run recorded from that commit. It is not publicly published or submitted. It is self-contained and makes no network requests.
+  Review copy, built from repository documents at candidate <span class="mono">99c1d07</span> and a simulator run recorded from that commit. It is self-contained and makes no network requests.
 </div></footer>
+<script>(function(){var b=document.getElementById("theme-toggle"),r=document.documentElement,m=window.matchMedia("(prefers-color-scheme: dark)");
+function cur(){return r.getAttribute("data-theme")||(m.matches?"dark":"light")}
+function label(){var d=cur()==="dark";b.textContent=d?"Light":"Dark";b.setAttribute("aria-pressed",d?"true":"false")}
+b.addEventListener("click",function(){var n=cur()==="dark"?"light":"dark";r.setAttribute("data-theme",n);try{localStorage.setItem("kx-theme",n)}catch(e){}label()});
+if(m.addEventListener)m.addEventListener("change",label);label()})();</script>
 </body>
 </html>
