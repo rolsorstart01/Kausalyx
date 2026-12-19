@@ -63,7 +63,7 @@ python -m kausalyx.hostwatch --url https://kausalyx.example.internal \
 | Platform | Server | Host collector |
 |---|---|---|
 | Linux | Supported (Docker image validated in CI) | Supported, validated natively in one environment; see [COLLECTOR.md](COLLECTOR.md) |
-| Windows | Tested in CI (Python suite) | Tested in CI only; least privilege not demonstrated |
+| Windows | Tested in CI (Python suite) | Supported, validated on one Windows 11 workstation with a non-elevated token; see [WINDOWS_VALIDATION.md](WINDOWS_VALIDATION.md). Stop it with Ctrl+C or Ctrl+Break; both flush |
 | macOS | Not supported in v1 | Not supported in v1 |
 
 ## Demo mode

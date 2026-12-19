@@ -22,7 +22,7 @@ Stated plainly so that nobody mistakes Kausalyx for more than it is. This replac
 ## Collection
 
 12. **Host collector (`hostwatch`) is a poller**, about once a second, using psutil. It misses processes that start and exit between polls, sees file reads only while a file is held open, and does not observe DNS. No kernel, eBPF or ETW collection.
-13. **Platforms.** Linux: validated natively in one environment (a development sandbox VM), not on a standard distribution host or under systemd. Windows: exercised only by CI tests on an administrator runner; a standard-user run on a real workstation was not done. **macOS: unsupported** for v1.
+13. **Platforms.** Linux: validated natively in one environment (a development sandbox VM), not on a standard distribution host or under systemd. Windows: validated on one Windows 11 workstation with a non-elevated token (a UAC-filtered administrator account), not with a separate standard-user account, not under a service wrapper and not in a long soak run (see [WINDOWS_VALIDATION.md](WINDOWS_VALIDATION.md)). **macOS: unsupported** for v1.
 14. Agents are matched by process name or command line; file events under watched directories are attributed by path and can be misattributed between agents that share a directory.
 15. A compromised collector that keeps its heartbeat and sequence numbers going can lie undetected. An agent with root on its host can stop the collector (seen as a silent collector, not as an attack).
 16. The in-process audit-hook collector can be disabled by code in the same process. Use `hostwatch` for anything that matters.
@@ -49,7 +49,7 @@ Stated plainly so that nobody mistakes Kausalyx for more than it is. This replac
 | Better DNS evidence (resolver logs as a collector source; DNS-only exfiltration patterns) | Weakest chain families |
 | Cap or explain cluster merges through weak edges (D9) | Precision and explainability |
 | Token revocation and session list | Security |
-| Native collector validation on Ubuntu/Debian under systemd, and on Windows as a standard user | Platform claims |
+| Native collector validation on Ubuntu/Debian under systemd, and on Windows with a separate standard-user account and a service wrapper | Platform claims |
 | An event-driven collector (eBPF on Linux, ETW on Windows) | Missed short-lived processes and reads |
 | Cross-checking a collector against a second source | Compromised-collector risk |
 | Audit log export to append-only storage; scheduled retention | Operations |

@@ -40,6 +40,7 @@ A passing CI run does not prove that native collection works on Windows or macOS
 
 | Check | Where | Result |
 |---|---|---|
+| Native Windows collector run | Owner's Windows 11 workstation, non-elevated | Run 1 failed (psutil missing from the runtime install; Ctrl-Break lost buffered events). After the fixes, run 2 passed 18 of 18 checks. [WINDOWS_VALIDATION.md](WINDOWS_VALIDATION.md) |
 | Native Linux collector run | Development sandbox, unprivileged user, real agent process, secure-mode server | Verified file create, file read, file delete, TCP connect, process exit; 14 s server outage absorbed (5 failed posts, 0 events missing); SIGTERM flush. Two collector bugs found and fixed. See [COLLECTOR.md](COLLECTOR.md). |
 | Docker hardening | Locally and in CI | All checks pass |
 | Performance profile | `python tools/perf_profile.py` | See [PERFORMANCE.md](PERFORMANCE.md). Found and fixed the WebSocket shutdown stall. |
@@ -49,7 +50,7 @@ A passing CI run does not prove that native collection works on Windows or macOS
 ## Not tested
 
 - A standard Linux distribution host (Ubuntu, Debian, RHEL) running the collector under systemd.
-- Windows as a standard (non-administrator) user, on a real workstation.
+- Windows with a separate standard (non-administrator) account, under a service wrapper, or for a long run. One workstation was validated with a non-elevated token: [WINDOWS_VALIDATION.md](WINDOWS_VALIDATION.md).
 - macOS beyond the CI suite.
 - Real AI agent frameworks in production, or any real attack. All detection figures are on synthetic telemetry.
 - Load beyond a single server process; long-running soak tests (days).

@@ -39,6 +39,10 @@ Out of scope: an attacker with root on the Kausalyx host or write access to its 
 | WebSocket handlers kept the server from stopping (13.85 s) | Slow restarts, held sockets | Handler watches `receive()`; shutdown 0.16 s |
 | `hostwatch` lost buffered events on SIGTERM | Events from the last second before a stop were lost | SIGTERM handler flushes, exit 0 |
 | Demo and live events could share a store | Simulated events could be read as real | Store-level separation; 409 on mixing |
+| Store-kind check outside the write lock (code review) | A live request racing a demo or reset could mix data or lose live events | Re-checked under the write lock in `Service.ingest` and `Service.reset` |
+| Early timer wake kept an expired live session open (Windows CI) | A session could outlive its token by a keep-alive | Ping only on the keep-alive tick |
+| Ctrl-Break killed `hostwatch` without a flush (Windows run) | Buffered events lost on a Windows stop | SIGBREAK handler; tested on Windows |
+| Refused inspections skipped silently (Windows run) | Missing telemetry looked like no activity | Counted in the heartbeat (`counters.denied`) |
 
 ## Residual risks (accepted for v1, documented)
 

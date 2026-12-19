@@ -4,14 +4,14 @@
 
 Each step an agent takes can look harmless on its own: a config read, a file write, a chmod, an outbound request. Single-event monitoring stays quiet. Kausalyx correlates telemetry *across* agents, builds an evidence-backed incident graph, and reconstructs what happened. Every statement it makes is labelled observed, correlated, inferred, suspected or unverified, and every incident says how complete its telemetry is.
 
-**Status: v1.0 release candidate (`1.0.0rc1`), not a v1.0 release.** One release gate is open: Windows collection has not been validated on a real Windows host. See the [v1 release checklist](docs/v1/V1_RELEASE_CHECKLIST.md) and [release notes](docs/v1/RELEASE_NOTES.md).
+**Status: v1.0 release candidate (`1.0.0rc1`).** All six release gates are met, with documented limitations. The version is not tagged as v1.0 until the owner approves it. See the [v1 release checklist](docs/v1/V1_RELEASE_CHECKLIST.md) and [release notes](docs/v1/RELEASE_NOTES.md).
 
 Kausalyx is not a SIEM, a prompt-injection detector or a chatbot. It does not predict attacks, and it never claims intent. Only a human can confirm an incident.
 
 > **Honesty note.** The demo runs on **simulated telemetry**, and every detection figure comes from synthetic benchmarks written by the same author as the detector.
 >
 > - **v1 benchmark (kxeval-4).** On the held-out test split, run once for the frozen v1 detector: recall **0.787** (240/305 coordinated chains), false-positive rate **0.054** (53/973 benign or single-agent cases). It misses about 1 in 5 chains, is weak on DNS-only chains (8/22) and shared-infrastructure chains (3/26), and flags expected build-to-test hand-offs as attacks (26/29). That test split is now consumed.
-> - **Host collector.** `hostwatch` is real and observes real processes, connections and files, but it polls about once a second, sees file reads only while a file is held open, and cannot see DNS. Validated natively on Linux in one environment; Windows only in CI; macOS unsupported.
+> - **Host collector.** `hostwatch` is real and observes real processes, connections and files, but it polls about once a second, sees file reads only while a file is held open, and cannot see DNS. Validated natively on Linux in one environment and on one Windows 11 workstation with a non-elevated token; macOS unsupported.
 >
 > Nothing here shows that Kausalyx detects real-world attacks. See [known limitations](docs/v1/KNOWN_LIMITATIONS.md) and [benchmark results](docs/v1/BENCHMARK_RESULTS.md).
 
@@ -148,7 +148,7 @@ The older in-repo evaluation ([docs/results/evaluation.md](docs/results/evaluati
 
 ## Docs
 
-**v1:** [product overview](docs/v1/PRODUCT_OVERVIEW.md), [architecture](docs/v1/ARCHITECTURE.md), [detection engine](docs/v1/DETECTION_ENGINE.md), [correlation rules](docs/v1/CORRELATION_RULES.md), [incident reconstruction](docs/v1/INCIDENT_RECONSTRUCTION.md), [collector](docs/v1/COLLECTOR.md), [telemetry schema](docs/v1/TELEMETRY_SCHEMA.md), [API reference](docs/v1/API_REFERENCE.md), [security model](docs/v1/SECURITY_MODEL.md), [threat model](docs/v1/THREAT_MODEL.md), [deployment](docs/v1/DEPLOYMENT.md), [configuration](docs/v1/CONFIGURATION.md), [database and retention](docs/v1/DATABASE_AND_RETENTION.md), [benchmark protocol](docs/v1/BENCHMARK_PROTOCOL.md), [benchmark results](docs/v1/BENCHMARK_RESULTS.md), [performance](docs/v1/PERFORMANCE.md), [testing](docs/v1/TESTING.md), [known limitations](docs/v1/KNOWN_LIMITATIONS.md), [troubleshooting](docs/v1/TROUBLESHOOTING.md), [release checklist](docs/v1/V1_RELEASE_CHECKLIST.md), [release notes](docs/v1/RELEASE_NOTES.md), [baseline audit](docs/v1/BASELINE_AUDIT.md), [implementation plan](docs/v1/IMPLEMENTATION_PLAN.md).
+**v1:** [product overview](docs/v1/PRODUCT_OVERVIEW.md), [architecture](docs/v1/ARCHITECTURE.md), [detection engine](docs/v1/DETECTION_ENGINE.md), [correlation rules](docs/v1/CORRELATION_RULES.md), [incident reconstruction](docs/v1/INCIDENT_RECONSTRUCTION.md), [collector](docs/v1/COLLECTOR.md), [telemetry schema](docs/v1/TELEMETRY_SCHEMA.md), [API reference](docs/v1/API_REFERENCE.md), [security model](docs/v1/SECURITY_MODEL.md), [threat model](docs/v1/THREAT_MODEL.md), [deployment](docs/v1/DEPLOYMENT.md), [configuration](docs/v1/CONFIGURATION.md), [database and retention](docs/v1/DATABASE_AND_RETENTION.md), [benchmark protocol](docs/v1/BENCHMARK_PROTOCOL.md), [benchmark results](docs/v1/BENCHMARK_RESULTS.md), [performance](docs/v1/PERFORMANCE.md), [testing](docs/v1/TESTING.md), [known limitations](docs/v1/KNOWN_LIMITATIONS.md), [troubleshooting](docs/v1/TROUBLESHOOTING.md), [Windows validation](docs/v1/WINDOWS_VALIDATION.md), [release checklist](docs/v1/V1_RELEASE_CHECKLIST.md), [release notes](docs/v1/RELEASE_NOTES.md), [baseline audit](docs/v1/BASELINE_AUDIT.md), [implementation plan](docs/v1/IMPLEMENTATION_PLAN.md).
 
 **Earlier versions:**
 

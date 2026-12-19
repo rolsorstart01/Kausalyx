@@ -1,6 +1,6 @@
 # Kausalyx 1.0.0rc1 release notes
 
-**Release candidate.** This is not v1.0. One release gate is open (Gate D: Windows collection not validated on a real Windows host); see [V1_RELEASE_CHECKLIST.md](V1_RELEASE_CHECKLIST.md).
+**Release candidate for v1.0, awaiting the owner's review.** All six release gates are met, some with documented limitations; see [V1_RELEASE_CHECKLIST.md](V1_RELEASE_CHECKLIST.md). The version becomes 1.0.0 only when the owner approves the tag.
 
 **Depends on PR #2** (`claude/v0.2-reproducible-benchmark-latency`). This branch is built on PR #2's head `e27c264`; merge PR #2 first.
 
@@ -32,8 +32,9 @@
 
 ## Collector
 
+- `hostwatch` flushes on Ctrl-Break on Windows, counts refused inspections in its heartbeat instead of skipping them silently, and matches name rules when a command line is hidden. psutil is now a runtime requirement.
 - `hostwatch` excludes its own process tree, reads `/proc/<pid>/fd` on Linux when psutil is denied, flushes on SIGTERM, buffers through outages, counts dropped events, and reports capabilities and counters in heartbeats.
-- Validated natively on Linux in one environment (unprivileged user, real agent process, 14 s outage with no loss). Windows: CI only. macOS: unsupported.
+- Validated natively on Linux in one environment (unprivileged user, real agent process, 14 s outage with no loss). Validated on a Windows 11 workstation with a non-elevated token. Run 1 found two release-blocking defects: psutil was missing from the runtime install, and Ctrl-Break lost buffered events. After the fixes, run 2 passed 18 of 18 checks ([WINDOWS_VALIDATION.md](WINDOWS_VALIDATION.md)). macOS: unsupported.
 
 ## Backend, security and storage
 

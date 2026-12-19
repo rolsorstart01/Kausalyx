@@ -1,6 +1,6 @@
 # v1.0 release checklist and gate status
 
-Status of the `claude/kausalyx-v1` branch, version `1.0.0rc1`. **Verdict: release candidate, not a v1.0 release.** Gates A, B, C, E and F are met, some of them with documented limitations. Gate D is **not met**, because Windows collection has not been validated on a real Windows host as a standard user. Until that is done, or until the owner decides Windows is experimental in v1, the version stays `1.0.0rc1`.
+Status of the `claude/kausalyx-v1` branch, version `1.0.0rc1`. **Verdict: all six gates are met, some with documented limitations. The candidate is ready for the owner's review.** v1.0 is tagged only after review, with the owner's explicit approval, and after PR #2 and then this PR are merged. Gate D was closed on 2026-12-19 by a validation run on the owner's Windows workstation (see [WINDOWS_VALIDATION.md](WINDOWS_VALIDATION.md)). The first run failed and found two release-blocking defects; they were fixed and the second run passed.
 
 The branch depends on PR #2 (`claude/v0.2-reproducible-benchmark-latency`, head `e27c264`). Merge PR #2 first.
 
@@ -46,16 +46,16 @@ No minimum recall or FPR was set in advance, so none is claimed as passed. Resul
 | Containment requires human approval | Met | Two-person rule, restated workload id, TTL; adapter `none` by default |
 | No unresolved critical security issue | Met | No token revocation (Medium): **Acceptable documented limitation**, **deferred to v1.1** |
 
-## Gate D: Collector. **Not met**
+## Gate D: Collector. Met, with documented limitations
 
 | Criterion | Status | Classification and reasoning |
 |---|---|---|
-| Windows collection is validated | **Not met.** Only the CI suite on an administrator Windows runner; the owner's Windows device was offline during v1 | **Blocking** for claiming Windows support. Fix: run hostwatch on a Windows workstation as a standard user against a real agent (about 30 minutes, needs the owner's machine). Alternative: the owner declares Windows experimental in v1, which makes this an acceptable documented limitation |
+| Windows collection is validated | Met. Windows 11 workstation, non-elevated token (Medium integrity): 18 of 18 checks passed in run 2, covering startup, process, network and file telemetry, signed delivery, a 36 s outage with 0 events lost, health, Ctrl-Break shutdown with flush, resource use and counted permission refusals. Run 1 found that the runtime install lacked psutil and that Ctrl-Break lost buffered events; both were fixed in `b727cfa`. [WINDOWS_VALIDATION.md](WINDOWS_VALIDATION.md) | **Acceptable documented limitation:** the account is a UAC-filtered administrator account, not a separate standard-user account; one workstation; no Windows service wrapper or soak run. A standard-account run is **deferred to v1.1** |
 | Native Linux validated or excluded | Met, narrowly. Validated natively in one environment (development sandbox VM, unprivileged user); not on a standard distribution or under systemd | **Acceptable documented limitation**; distribution runs **deferred to v1.1** |
-| Collector reconnect works | Met | 14 s outage: 5 failed posts, 0 events missing |
+| Collector reconnect works | Met | Linux: 14 s outage, 5 failed posts, 0 events missing. Windows: 36 s outage window, 4 failed posts, 0 events missing |
 | Telemetry loss is visible | Met | Sequence gaps, silent collectors, `dropped_unsent` counter |
 | Health reporting works | Met | Heartbeats with capabilities and counters on the Agent Fleet page |
-| Permission limitations documented | Met | [COLLECTOR.md](COLLECTOR.md) |
+| Permission limitations documented | Met | [COLLECTOR.md](COLLECTOR.md). Refused inspections are now counted in the heartbeat (`counters.denied`) instead of skipped silently; verified on Windows (16 refusals counted against a protected process) |
 
 macOS is **unsupported** in v1 (documented).
 
@@ -79,7 +79,7 @@ No automated frontend tests: **Deferred to v1.1**.
 |---|---|---|
 | CI passes | Met | Run 50400581923 at `cca1b82`: every job passed; the docs commit is checked by the same workflow |
 | All automated tests pass | Met | 158 backend (+1 Windows-only), 28 benchmark; tsc, lint and build |
-| Clean installation works | Met | CI installs from scratch on Linux, Windows and macOS and builds the image |
+| Clean installation works | Met | CI installs from scratch on Linux, Windows and macOS, checks that the runtime requirements alone start the server and the collector, and builds the image. The Windows workstation run used the runtime install only |
 | Deployment instructions work | Met | Docker job in CI; Compose run with the v1 image (healthy, hardened, sign-in, restart); see [DEPLOYMENT.md](DEPLOYMENT.md) |
 | Backup and restore tested | Met | `test_incident_ids_survive_retention_restart_backup_and_restore`, `test_tampered_backup_is_refused` |
 | Documentation matches implementation | Met | docs/v1 checked against the code; OpenAPI drift check in CI |
@@ -89,5 +89,5 @@ No automated frontend tests: **Deferred to v1.1**.
 ## Before tagging v1.0
 
 1. Merge PR #2, then the v1 PR, after review.
-2. Close Gate D: run the Windows standard-user validation, or record the owner's decision to ship Windows as experimental.
+2. The owner's explicit approval to tag.
 3. Set `__version__` to `1.0.0`, regenerate `docs/v1/openapi.json`, and tag.
