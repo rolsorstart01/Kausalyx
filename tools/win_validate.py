@@ -159,6 +159,13 @@ class Run:
     def sample(self, pid: int) -> None:
         try:
             proc = psutil.Process(pid)
+            # a Windows venv python.exe is a small launcher that runs the real interpreter as a child; measure that
+            time.sleep(1.5)
+            kids = [c for c in proc.children(recursive=True) if "python" in c.name().lower()]
+            if kids:
+                proc = kids[-1]
+            self.report["measured_process"] = {"pid": proc.pid, "name": proc.name(), "launcher_pid": pid,
+                                               "via_launcher": bool(kids)}
             proc.cpu_percent(None)
             while True:
                 time.sleep(1)
@@ -193,8 +200,18 @@ class Run:
         """Can this user inspect another user's / a system process? What does hostwatch do when it cannot?"""
         denied, tried = [], 0
         me = psutil.Process().username()
+        mine = {a.pid for a in psutil.Process().parents()}  # hostwatch never reports its own ancestors (e.g. init)
+        names_mine = set()
+        for a in psutil.Process().parents():
+            try:
+                names_mine.add(a.name())
+            except psutil.Error:
+                pass
         for p in psutil.process_iter(["name", "username"]):
-            if p.info["username"] in (None, me) or tried >= 15:
+            if p.pid in mine or p.info["name"] in names_mine:
+                continue
+            # a process whose owner cannot even be read (username None) is exactly the kind this probe wants
+            if p.pid in (0, 4) or p.info["username"] == me or tried >= 25:
                 continue
             tried += 1
             row = {"name": p.info["name"]}
@@ -210,15 +227,18 @@ class Run:
             denied.append(row)
         self.report["permission_probe"] = denied
         n = sum(1 for r in denied if "denied" in r.values())
-        self.check("other_users_processes_are_denied_not_crashing", True,
-                   f"{n} of {len(denied)} other-user processes refused at least one inspection (expected without admin)")
+        # a check that found nothing to test is NOT a pass
+        self.check("permission_refusals_found_to_test", n > 0,
+                   f"{n} of {len(denied)} other-user/system processes refused at least one inspection")
         # hostwatch pointed at a process it cannot fully inspect: does it run, and does it say so?
-        target = next((r["name"] for r in denied if r.get("open_files") == "denied" and r["name"]), None)
+        target = next((r["name"] for r in denied
+                       if (r.get("open_files") == "denied" or r.get("net_connections") == "denied") and r["name"]), None)
         if not target:
             self.report["notes"].append("no other-user process found to point hostwatch at")
+            self.check("permission_failures_reported_by_hostwatch", False, "NOT TESTED: no refused process found")
             return
-        out = subprocess.run([PY, "-m", "kausalyx.hostwatch", "--agent", f"probe={target}", "--duration", "6",
-                              "--interval", "1"], cwd=BACKEND, capture_output=True, text=True, timeout=60,
+        out = subprocess.run([PY, "-m", "kausalyx.hostwatch", "--agent", f"probe={target}", "--duration", "20",
+                              "--interval", "1"], cwd=BACKEND, capture_output=True, text=True, timeout=90,
                              env=self.env())
         lines = [json.loads(x) for x in out.stdout.splitlines() if x.startswith("{")]
         beats = [e for e in lines if e["event_type"] == "collector_heartbeat"]
@@ -228,6 +248,9 @@ class Run:
             "last_heartbeat_counters": beats[-1]["metadata"].get("counters") if beats else None,
             "stderr_tail": out.stderr[-400:]}
         self.check("hostwatch_survives_unpermitted_process", out.returncode == 0, self.report["permission_hostwatch"])
+        counters = self.report["permission_hostwatch"]["last_heartbeat_counters"] or {}
+        self.check("permission_failures_reported_by_hostwatch", (counters.get("denied") or 0) > 0,
+                   {"target": target, "counters": counters})
 
     # ------------------------------------------------------------------ main
     def main(self) -> None:
@@ -292,7 +315,7 @@ class Run:
         if self.samples:
             cpu = sorted(s["cpu_percent"] for s in self.samples)
             rss = [s["rss_mb"] for s in self.samples]
-            res = {"samples": len(cpu), "cpu_percent_median": cpu[len(cpu) // 2], "cpu_percent_max": cpu[-1],
+            res = {"process": self.report.get("measured_process"), "samples": len(cpu), "cpu_percent_median": cpu[len(cpu) // 2], "cpu_percent_max": cpu[-1],
                    "rss_mb_max": round(max(rss), 1), "cpu_count": psutil.cpu_count()}
             self.report["resources"] = res
             self.check("resource_usage_recorded", True, res)
@@ -314,11 +337,13 @@ class Run:
         print("\nRESULT:", self.report["result"])
         print("report:", self.dir / "report.json")
         print("report:", self.dir / "report.md")
+        return ok
 
 
 if __name__ == "__main__":
     r = Run()
     try:
-        r.main()
+        passed = r.main()
     finally:
         r.stop_server()
+    sys.exit(0 if passed else 1)

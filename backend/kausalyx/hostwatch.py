@@ -95,7 +95,13 @@ class AgentMatcher:
 
     def root_agent(self, p: psutil.Process) -> str | None:
         try:
-            text = f"{p.name()} {' '.join(p.cmdline())}"
+            name = p.name()
+        except (psutil.Error, OSError):
+            return None
+        try:
+            text = f"{name} {' '.join(p.cmdline())}"
+        except psutil.AccessDenied:
+            text = name  # another user's process: its command line is hidden, but a name rule can still match
         except (psutil.Error, OSError):
             return None
         return next((name for name, pat in self.rules if pat in text), None)
@@ -117,7 +123,7 @@ class HostWatch:
         self.opened: set[tuple[int, str]] = set()
         self.files = self._snapshot()
         self.hashes = {c: self._hash(c) for c in self.configs}
-        self.counts = {"events": 0, "errors": 0, "polls": 0}
+        self.counts = {"events": 0, "errors": 0, "polls": 0, "denied": 0}  # denied: inspections refused (permissions)
         self.lock = threading.Lock()
         # the collector's own process and its ancestors (a shell, su, a service manager) carry the --agent
         # patterns on their command lines; without this they would be reported as agent processes
@@ -170,11 +176,23 @@ class HostWatch:
             if initial:
                 continue
             try:
-                cmd = " ".join(p.cmdline()) or p.name()
-                self.emit(agent, "process", "process_start", cmd, "exec", f"new process {pid} ({p.name()})",
-                          pid=pid, ppid=p.ppid(), ancestry=self._ancestry(p), user=p.username())
+                name, ppid = p.name(), p.ppid()
             except (psutil.Error, OSError):
                 self.counts["errors"] += 1
+                continue
+            try:
+                cmd = " ".join(p.cmdline()) or name
+            except psutil.AccessDenied:
+                cmd = name  # report the start with what is visible instead of dropping it
+                self.counts["denied"] += 1
+            except (psutil.Error, OSError):
+                cmd = name
+            try:
+                user = p.username()
+            except (psutil.Error, OSError):
+                user = None
+            self.emit(agent, "process", "process_start", cmd, "exec", f"new process {pid} ({name})",
+                      pid=pid, ppid=ppid, ancestry=self._ancestry(p), user=user)
         for pid in [x for x in self.owner if x not in alive]:
             agent = self.owner.pop(pid)
             self.emit(agent, "process", "process_exit", str(pid), "exit", f"process {pid} exited", pid=pid)
@@ -194,7 +212,8 @@ class HostWatch:
                 # every read). On Linux, read the descriptors directly and skip only the ones we cannot see.
                 handles = _proc_fds(pid)
                 if handles is None:
-                    continue  # not permitted for this process: stated in CAPABILITIES
+                    self.counts["denied"] += 1  # not permitted for this process; counted, not silent
+                    continue
             except (psutil.Error, OSError):
                 continue
             for path, mode in handles:
@@ -216,8 +235,11 @@ class HostWatch:
                 continue
             try:
                 conns = p.net_connections(kind="inet")
+            except psutil.AccessDenied:
+                self.counts["denied"] += 1  # not permitted for this process; counted, not silent
+                continue
             except (psutil.Error, OSError):
-                continue  # not permitted for this process: stated in CAPABILITIES
+                continue
             for c in conns:
                 if not c.raddr:
                     continue
@@ -413,6 +435,10 @@ def main() -> None:
     # of dying with events still in memory
     import signal
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    if hasattr(signal, "SIGBREAK"):
+        # Windows: Ctrl-Break (and service wrappers that send it) killed the process before the final flush,
+        # losing buffered events (exit 0xC000013A in the v1 Windows run). Stop the loop and flush instead.
+        signal.signal(signal.SIGBREAK, lambda *_: stop.set())
     try:
         HostWatch(a.agent, a.watch, a.config, emit, key, interval=a.interval).run(stop, a.duration)
     except KeyboardInterrupt:

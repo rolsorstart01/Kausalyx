@@ -88,7 +88,7 @@ On this machine (4 vCPU cloud VM), test split: 765,479 delivered events in 91.7 
 
 ## 7. After the freeze
 
-Commits after the test run (`698fb59` demo/live separation, `cca1b82` hostwatch SIGTERM flush, and review fixes to demo/live locking and demo resets) changed Python files, so the shipped detector hash is `c3680a9a6e463b22`, not `693f5d3afbde9b32`. Neither touches detection logic. Dev was re-run at `c3680a9a6e463b22`: all 300 runs gave predictions identical to the frozen run (timing excluded), recall 0.852 (132/155), FPR 0.046 (23/503). Val and test were not re-run; the test figures above belong to `693f5d3afbde9b32`, and they carry over to the shipped code only through that identity check on dev.
+Commits after the test run (`698fb59` demo/live separation, `cca1b82` hostwatch SIGTERM flush, and review fixes to demo/live locking and demo resets) changed Python files, so the shipped detector hash is `df9471945ca0055f`, not `693f5d3afbde9b32`. Neither touches detection logic. Dev was re-run at `df9471945ca0055f`: all 300 runs gave predictions identical to the frozen run (timing excluded), recall 0.852 (132/155), FPR 0.046 (23/503). Val and test were not re-run; the test figures above belong to `693f5d3afbde9b32`, and they carry over to the shipped code only through that identity check on dev.
 
 ## 8. Reproduce
 

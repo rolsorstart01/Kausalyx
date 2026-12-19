@@ -4,7 +4,7 @@
 
 | Suite | Command | Result at the v1 candidate |
 |---|---|---|
-| Backend (engine, API, auth, workflow, storage, collector, analyst, security) | `cd backend && pytest -q` | 157 passed (Python 3.13, about 31 s) |
+| Backend (engine, API, auth, workflow, storage, collector, analyst, security) | `cd backend && pytest -q` | 158 passed, 1 Windows-only test skipped (Python 3.13, about 31 s) |
 | Benchmark tooling (generator determinism, manifests, runner rules such as refusing a second test run) | `cd benchmark && pytest -q` | 28 passed |
 | Frontend | `npm ci && npx tsc -b && npx oxlint && npm run build` | Type check, lint and build pass. **There are no frontend unit or end-to-end tests in the repository**; the pages were checked by hand in a browser (Playwright screenshots) during development. |
 
@@ -44,7 +44,7 @@ A passing CI run does not prove that native collection works on Windows or macOS
 | Docker hardening | Locally and in CI | All checks pass |
 | Performance profile | `python tools/perf_profile.py` | See [PERFORMANCE.md](PERFORMANCE.md). Found and fixed the WebSocket shutdown stall. |
 | Detection | kxeval-4 dev, val and one held-out test run | See [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) |
-| Post-freeze identity | Dev re-run at the shipped detector hash `c3680a9a6e463b22` | 300 of 300 runs identical to the frozen run |
+| Post-freeze identity | Dev re-run at the shipped detector hash `df9471945ca0055f` | 300 of 300 runs identical to the frozen run |
 
 ## Not tested
 

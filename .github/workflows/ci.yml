@@ -62,6 +62,13 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: backend/requirements*.txt
+      # The runtime install alone (what the Dockerfile and the deployment docs use) must start the server and
+      # the collector; the v1 Windows run found psutil only in requirements-dev.txt, which the full install hid.
+      - name: Runtime requirements are sufficient
+        run: |
+          python -m venv "$RUNNER_TEMP/rt"
+          "$RUNNER_TEMP/rt/bin/pip" install -q -r backend/requirements.txt
+          cd backend && "$RUNNER_TEMP/rt/bin/python" -c "import kausalyx.api, kausalyx.hostwatch, kausalyx.admin"
       - run: pip install -r backend/requirements-dev.txt
       - name: Backend tests
         working-directory: backend
