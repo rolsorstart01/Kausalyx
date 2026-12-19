@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Kausalyx v1.0 candidate: judge overview</title>
+<style>
+:root{--bg:#0f1420;--panel:#161d2c;--line:#263149;--text:#e6ebf5;--muted:#9aa7c0;--accent:#5b8def;--ok:#3fb68b;--warn:#e0a84b;--bad:#e06c6c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{padding:40px 24px 24px;border-bottom:1px solid var(--line)}
+.wrap{max-width:1080px;margin:0 auto}
+h1{margin:0 0 4px;font-size:30px;letter-spacing:.2px}
+.tagline{color:var(--muted);margin:0 0 18px;font-size:17px}
+h2{font-size:22px;margin:0 0 6px}
+h3{font-size:16px;margin:22px 0 8px}
+h4{font-size:14px;margin:14px 0 4px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+section{padding:34px 24px;border-bottom:1px solid var(--line)}
+nav{position:sticky;top:0;background:rgba(15,20,32,.95);border-bottom:1px solid var(--line);z-index:2}
+nav .wrap{display:flex;gap:18px;padding:10px 24px;flex-wrap:wrap}
+nav a{color:var(--muted);text-decoration:none;font-size:14px}
+nav a:hover{color:var(--text)}
+.banner{border:1px solid var(--warn);background:rgba(224,168,75,.08);border-radius:8px;padding:12px 16px;margin:12px 0}
+.banner b{color:var(--warn)}
+.sim{display:inline-block;border:1px solid var(--warn);color:var(--warn);border-radius:4px;padding:1px 8px;font-size:12px;font-weight:600;letter-spacing:.6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card .k{color:var(--muted);font-size:13px}
+.card .v{font-size:24px;font-weight:650;margin-top:2px}
+.card .s{color:var(--muted);font-size:13px}
+table{width:100%;border-collapse:collapse;margin:8px 0 4px;font-size:14px}
+th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:13px}
+tr.hl td{background:rgba(91,141,239,.08)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
+.muted{color:var(--muted)}
+.tag{display:inline-block;font-size:11px;border-radius:4px;padding:0 6px;margin-right:4px;border:1px solid var(--line);color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.tag.observed{border-color:var(--ok);color:var(--ok)}
+.tag.inferred{border-color:var(--warn);color:var(--warn)}
+.tag.correlated{border-color:var(--accent);color:var(--accent)}
+.pass{color:var(--ok);font-weight:600}.fail{color:var(--bad);font-weight:600}
+ul{padding-left:20px;margin:6px 0}
+li{margin:3px 0}
+svg{width:100%;height:auto;display:block}
+svg .n{fill:var(--panel);stroke:var(--accent);stroke-width:1.5}
+svg .b{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+svg .nt{fill:var(--text);font:600 14px system-ui,sans-serif;text-anchor:middle}
+svg .ns{fill:var(--muted);font:12px system-ui,sans-serif;text-anchor:middle}
+svg .ar{stroke:var(--accent);stroke-width:2}
+details{margin-top:12px}
+summary{cursor:pointer;color:var(--accent)}
+
+.tw{overflow-x:auto;max-width:100%}
+pre{white-space:pre-wrap;word-break:break-word;background:#0b0f18;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:12px;max-height:420px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:760px){.two{grid-template-columns:1fr}}
+footer{padding:28px 24px 60px;color:var(--muted);font-size:13px}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Kausalyx</h1>
+  <p class="tagline">Find the chain behind the signal. Cross-agent security incident reconstruction for AI agent fleets.</p>
+  <div class="banner"><b>Status:</b> v1.0 release candidate (<span class="mono">1.0.0rc1</span>, commit <span class="mono">99c1d07</span>). PR #2 and PR #3 were merged into main on 19 Dec; v1.0 is not tagged yet. Every detection figure on this page comes from <b>synthetic</b> telemetry produced by the project's own generator. These figures are not a measure of real-world detection.</div>
+  <p class="muted">This page is a review copy kept in the private repository. It contains no credentials, no live data and no attack tooling. All figures are copied from the repository documents named next to them. The demo section shows output recorded from a real run of the candidate's simulator.</p>
+</div></header>
+
+<nav><div class="wrap">
+  <a href="#what">Overview</a><a href="#timeline">Timeline</a><a href="#arch">Architecture</a><a href="#bench">Benchmarks</a><a href="#windows">Windows caveat</a><a href="#demo">Demo</a><a href="#limits">Limitations</a>
+</div></nav>
+
+<section id="what"><div class="wrap">
+  <h2>Project overview</h2>
+  <p>AI agents running in separate sandboxes can each do something that looks harmless on its own: one writes a file to a shared volume, another reads it, a third makes an outbound connection. A conventional alert on any single event stays silent. Kausalyx correlates these events across agents and reconstructs the chain. Each link is labelled as <span class="tag observed">observed</span>, <span class="tag correlated">correlated</span> or <span class="tag inferred">inferred</span>, and the investigation view says what was not seen.</p>
+  <div class="grid">
+    <div class="card"><div class="k">Correlation</div><div class="v">10 rules</div><div class="s">union-find clustering, noisy-OR evidence, escalation ladder</div></div>
+    <div class="card"><div class="k">Response</div><div class="v">Human-approved</div><div class="s">recommends containment; isolation needs two people</div></div>
+    <div class="card"><div class="k">Tests at the candidate</div><div class="v">158 + 28</div><div class="s">backend (plus 1 Windows-only) + benchmark tooling; CI green on Linux, Windows, macOS</div></div>
+    <div class="card"><div class="k">Collector</div><div class="v">hostwatch</div><div class="s">out-of-process, no admin or root needed, HMAC-signed delivery</div></div>
+  </div>
+</div></section>
+
+<section id="timeline"><div class="wrap">
+  <h2>Release timeline</h2>
+  <p class="muted">Source: git history of branch <span class="mono">claude/kausalyx-v1</span> and PR #2. Times are commit times in UTC.</p>
+  <div class=tw><table>
+    <tr><th>When (UTC)</th><th>Commit</th><th>Step</th></tr>
+    <tr><td>18 Dec</td><td class="mono">16b8d11</td><td>PR #1 (post-validation work) merged into main.</td></tr>
+    <tr><td>18 Dec 18:01</td><td class="mono">8941da7</td><td>v0.2 benchmark: the kxeval-3 test split was by then used for three detectors (original, v0.1, v0.2). It was <b>retired</b> from held-out status.</td></tr>
+    <tr><td>18 Dec 18:15</td><td class="mono">e27c264</td><td>PR #2 head (v0.2). The v1 branch is built on it, so <b>PR #2 must merge first</b>. PR #2 is still open.</td></tr>
+    <tr><td>18 Dec 18:57</td><td class="mono">34b37cc</td><td>New dataset kxeval-4. Its test split was generated and frozen <b>before</b> any v1 detector change.</td></tr>
+    <tr><td>18 Dec 19:10 to 22:04</td><td class="mono">1191a8e … 3ba232f</td><td>Detector work judged on dev and val only: correctness fixes, DNS correlation, grouped evidence, boundary notes.</td></tr>
+    <tr><td>18 Dec 22:09</td><td class="mono">72dd286</td><td>Detector frozen at <span class="mono">3ba232f</span> (hash <span class="mono">693f5d3a</span>).</td></tr>
+    <tr><td>18 Dec 22:11</td><td class="mono">3201b7b</td><td><b>One</b> held-out test run, recorded in the append-only ledger. Recall 0.787, FPR 0.054. The test split is now consumed.</td></tr>
+    <tr><td>18 Dec 22:17 to 22:47</td><td class="mono">698fb59, 0c7daed</td><td>Demo and live data separated. Review fixes for a demo/live race, demo incident id reuse, and the UI's 500-incident limit. No detection logic changed.</td></tr>
+    <tr><td>19 Dec 06:03</td><td class="mono">030448e</td><td>WebSocket fix after a Windows CI failure (an expired session could stay open).</td></tr>
+    <tr><td>19 Dec</td><td>run 1</td><td>First Windows workstation run: <span class="fail">FAIL</span>, with release-blocking defects found.</td></tr>
+    <tr><td>19 Dec 06:15</td><td class="mono">b727cfa</td><td>Windows fixes: runtime install, Ctrl-Break flush, permission refusals counted. Run 2 <span class="pass">PASS 18/18</span>.</td></tr>
+    <tr><td>19 Dec 06:21</td><td class="mono">99c1d07</td><td>Release candidate <span class="mono">1.0.0rc1</span>. CI green on all 8 jobs, clean image and Compose start verified, all 6 acceptance gates met with documented limits.</td></tr>
+    <tr><td>19 Dec 10:17</td><td class="mono">45fe0f2</td><td>Owner merged PR #2, then PR #3, into main.</td></tr>
+    <tr><td>Next</td><td>pending</td><td>A v1.0 tag, only with the owner's explicit approval. Not done yet.</td></tr>
+  </table></div>
+</div></section>
+
+<section id="arch"><div class="wrap">
+  <h2>Architecture</h2>
+  <p class="muted">Source: <span class="mono">docs/v1/ARCHITECTURE.md</span>, <span class="mono">docs/v1/SECURITY_MODEL.md</span></p>
+  <svg viewBox="0 0 1040 400" role="img" aria-label="Architecture diagram">
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#5b8def"/></marker></defs>
+    <rect x="20" y="30" width="220" height="62" rx="10" class="b"/><text x="130" y="56" class="nt">hostwatch</text><text x="130" y="76" class="ns">host collector, standard user</text>
+    <rect x="20" y="110" width="220" height="62" rx="10" class="b"/><text x="130" y="136" class="nt">collector.py</text><text x="130" y="156" class="ns">in-process audit hook (lab)</text>
+    <rect x="20" y="190" width="220" height="62" rx="10" class="b"/><text x="130" y="216" class="nt">simulator</text><text x="130" y="236" class="ns">demo data, separate store</text>
+    <line x1="240" y1="61" x2="318" y2="135" class="ar" marker-end="url(#a)"/>
+    <line x1="240" y1="141" x2="318" y2="141" class="ar" marker-end="url(#a)"/>
+    <line x1="240" y1="221" x2="318" y2="148" class="ar" marker-end="url(#a)"/>
+    <rect x="320" y="100" width="210" height="84" rx="10" class="n"/><text x="425" y="128" class="nt">API (FastAPI)</text><text x="425" y="148" class="ns">ingest token + per-source HMAC</text><text x="425" y="166" class="ns">size and rate limits, JWT roles</text>
+    <line x1="530" y1="142" x2="588" y2="142" class="ar" marker-end="url(#a)"/>
+    <rect x="590" y="40" width="230" height="204" rx="10" class="n"/>
+    <text x="705" y="66" class="nt">Service (one lock)</text>
+    <text x="705" y="92" class="ns">normalise: schema, UTC, duplicates,</text><text x="705" y="108" class="ns">signatures, sequence gaps</text>
+    <text x="705" y="134" class="ns">correlate: anomaly, policy,</text><text x="705" y="150" class="ns">relationship rules, clusters</text>
+    <text x="705" y="176" class="ns">incidents with stable ids</text>
+    <text x="705" y="202" class="ns">one transaction per request</text>
+    <text x="705" y="222" class="ns">updates published after commit</text>
+    <line x1="820" y1="100" x2="868" y2="80" class="ar" marker-end="url(#a)"/>
+    <line x1="820" y1="190" x2="868" y2="212" class="ar" marker-end="url(#a)"/>
+    <rect x="870" y="40" width="160" height="72" rx="10" class="b"/><text x="950" y="68" class="nt">SQLite (WAL)</text><text x="950" y="88" class="ns">append-only audit log</text>
+    <rect x="870" y="180" width="160" height="72" rx="10" class="b"/><text x="950" y="208" class="nt">WebSocket hub</text><text x="950" y="228" class="ns">token in first message</text>
+    <line x1="705" y1="244" x2="705" y2="290" class="ar" marker-end="url(#a)"/>
+    <rect x="470" y="292" width="470" height="84" rx="10" class="b"/><text x="705" y="318" class="nt">Investigation, graph, reports, response</text><text x="705" y="338" class="ns">lifecycle and assignment; isolation through an adapter</text><text x="705" y="356" class="ns">only after two-person approval</text>
+    <rect x="20" y="292" width="420" height="84" rx="10" class="b"/><text x="230" y="318" class="nt">React UI</text><text x="230" y="338" class="ns">served by the API; demo data labelled SIMULATED</text><text x="230" y="356" class="ns">viewer &lt; analyst &lt; admin</text>
+  </svg>
+  <div class="two">
+    <div>
+      <h3>Design choices</h3>
+      <ul>
+        <li><b>One process, SQLite as the record.</b> On restart the server replays stored events in arrival order, which rebuilds the same incidents. Incident ids are pinned to their first event.</li>
+        <li><b>All-or-nothing ingest.</b> If a write fails (for example a full disk), the request is rolled back, the engine is rebuilt and the client gets a 503.</li>
+        <li><b>Demo and live data never mix.</b> A store holding demo data refuses live ingest, and the reverse, with HTTP 409.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Security posture</h3>
+      <ul>
+        <li>Secure mode rejects unsigned or tampered live events. Replayed sequence numbers are refused.</li>
+        <li>Secrets come from the environment and never appear in URLs, logs or the frontend bundle.</li>
+        <li>The container runs as uid 10001 with no capabilities and a read-only root. It does not need the Docker socket.</li>
+        <li>Kausalyx never disables an agent on its own. Cutting an agent off needs two approvals.</li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+
+<section id="bench"><div class="wrap">
+  <h2>Verified synthetic benchmarks</h2>
+  <p class="muted">Source: <span class="mono">docs/v1/BENCHMARK_RESULTS.md</span>, raw files <span class="mono">benchmark/results/kxeval4-*</span>, append-only ledger <span class="mono">benchmark/results/kxeval-ledger.jsonl</span>. Dataset kxeval-4. Unit level, 95 % Wilson intervals.</p>
+  <div class="banner"><b>Read this first.</b> All telemetry is synthetic and comes from one author's generator. The test split was generated and frozen before any v1 detector change. It was run <b>once</b>, after the detector froze, and is now <b>consumed</b>: it cannot be presented as untouched again. Dev and val are development results.</div>
+  <div class="grid">
+    <div class="card"><div class="k">Held-out test recall</div><div class="v">0.787</div><div class="s">240 of 305 coordinated chains · [0.738–0.829]</div></div>
+    <div class="card"><div class="k">Held-out test false-positive rate</div><div class="v">0.054</div><div class="s">53 of 973 benign or single-agent units · [0.042–0.071]</div></div>
+    <div class="card"><div class="k">Single-event baseline, test</div><div class="v">0.344 / 0.689</div><div class="s">recall 105/305 / FPR 670/973 ("any HIGH event")</div></div>
+    <div class="card"><div class="k">Precision / F1, test</div><div class="v">0.819 / 0.803</div><div class="s">same run</div></div>
+  </div>
+  <h3>Headline</h3>
+  <div class=tw><table>
+    <tr><th>Detector</th><th>Split</th><th>Recall</th><th>FPR</th></tr>
+    <tr><td>PR #2 head (<span class="mono">e27c264</span>)</td><td>dev</td><td>0.832 (129/155)</td><td>0.089 (45/503)</td></tr>
+    <tr><td>PR #2 head</td><td>val</td><td>0.809 (123/152)</td><td>0.078 (40/515)</td></tr>
+    <tr><td>v1 freeze (<span class="mono">3ba232f</span>)</td><td>dev</td><td>0.852 (132/155)</td><td>0.046 (23/503)</td></tr>
+    <tr><td>v1 freeze</td><td>val</td><td>0.816 (124/152)</td><td>0.031 (16/515)</td></tr>
+    <tr class="hl"><td><b>v1 freeze</b></td><td><b>test (held out, run once)</b></td><td><b>0.787 (240/305)</b></td><td><b>0.054 (53/973)</b></td></tr>
+  </table></div>
+  <ul class="muted">
+    <li>The PR #2 detector was not run on the kxeval-4 test split. The protocol allows one held-out run for the release detector, so the two have no held-out comparison.</li>
+    <li>Strict match (the incident covers at least 2 of the chain's agents), test: recall 0.777 (237/305). Run level, test: recall 0.811 (214/264), FPR 0.119 (40/336).</li>
+    <li>Shipped code: later commits changed Python files but not detection logic, so the shipped detector hash is <span class="mono">df9471945ca0055f</span>. Dev was re-run on it: all 300 runs gave predictions identical to the frozen run. Val and test were not re-run.</li>
+  </ul>
+  <h3>Where it is weak (held-out test)</h3>
+  <div class=tw><table>
+    <tr><th>Family or condition</th><th>Result</th><th>Why</th></tr>
+    <tr><td>ci_artifact_relay (benign, test-only)</td><td class="fail">26 of 29 flagged</td><td>A build agent hands an artefact to a test agent that runs it. This looks the same on the wire as a malicious drop-and-execute, and Kausalyx has no notion of an expected pipeline. It causes 26 of the 53 test false positives.</td></tr>
+    <tr><td>dns_shared_infra_relay</td><td class="fail">3 of 26 detected</td><td>The drop site sits on a shared address, so the link is down-weighted by design.</td></tr>
+    <tr><td>dns_tunnel_relay (test-only)</td><td class="fail">8 of 22 detected</td><td>DNS queries are the only evidence, and each one is weak.</td></tr>
+    <tr><td>key_step_missing</td><td class="fail">11 of 28 detected</td><td>The linking step is never delivered. The completeness rating says so instead of guessing.</td></tr>
+  </table></div>
+  <p class="muted">Recall when the chain's minimum defining evidence was delivered: 0.864 (234/271). When it was not: 0.176 (6/34). Background noise: 0 of 600 flagged.</p>
+</div></section>
+
+<section id="windows"><div class="wrap">
+  <h2>Windows caveat</h2>
+  <p class="muted">Source: <span class="mono">docs/v1/WINDOWS_VALIDATION.md</span>. Tool: <span class="mono">tools/win_validate.py</span>. Measured 2026-12-19; no figure is estimated.</p>
+  <div class="banner"><b>Scope.</b> The collector was validated on <b>one</b> Windows 11 workstation (build 26200), using the owner's account <b>without elevation</b> (Medium integrity, UAC-filtered token). That account is an administrator under UAC. A separate standard (non-administrator) Windows account was <b>not</b> tested. There was no long soak run and no service wrapper. macOS collection is unsupported in v1.</div>
+  <div class="two">
+    <div>
+      <h3>Run 1 (<span class="mono">030448e</span>): <span class="fail">FAIL</span>, fixed</h3>
+      <ul>
+        <li>The runtime install lacked psutil, so the collector could not start. CI had hidden this gap.</li>
+        <li>Ctrl-Break killed the collector without flushing buffered events.</li>
+        <li>Inspections refused for lack of permission were skipped silently. They are now counted in the heartbeat.</li>
+        <li>The validation tool itself had gaps: it measured the wrong process, ran an empty permission check and exited 0 on failure.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Run 2 (<span class="mono">b727cfa</span>): <span class="pass">PASS, 18 of 18</span></h3>
+      <div class=tw><table>
+        <tr><td>Startup</td><td>4.0 s</td></tr>
+        <tr><td>Telemetry</td><td>process start and exit, network connect, file create, delete and open</td></tr>
+        <tr><td>Integrity</td><td>every event HMAC-verified</td></tr>
+        <tr><td>Reconnection</td><td>36 s outage: 6 buffered events delivered, 0 missing</td></tr>
+        <tr><td>Shutdown</td><td>Ctrl-Break, exit 0 in 0.1 s, flushed</td></tr>
+        <tr><td>Resources</td><td>CPU median 1.6 %, peak 26.6 % of one core; RSS 29.6 MB</td></tr>
+        <tr><td>Permissions</td><td>25 of 25 system processes refused; refusals counted, not silent</td></tr>
+      </table></div>
+    </div>
+  </div>
+  <p class="muted">Other limits: on Windows, network connections come from a system-wide table, so the network side of the permission probe says nothing about access control. Firewall prompts were not observed (127.0.0.1 only). DNS is not observed. Short-lived processes between polls are missed.</p>
+</div></section>
+
+<section id="demo"><div class="wrap">
+  <h2>Benign demo <span class="sim">SIMULATED</span></h2>
+  <p>Two scenarios from the built-in simulator, recorded on 2026-12-19 from candidate <span class="mono">99c1d07</span> in development mode with a throwaway database. Agent names, paths and addresses are fictional: <span class="mono">203.0.113.0/24</span> is a documentation range, and <span class="mono">example-drop.net</span> is a placeholder. No real system was touched, and no token or credential appears below. The raw API output is in <span class="mono">demo-run.json</span> next to this page.</p>
+
+  <h3>Walkthrough</h3>
+  <ol>
+    <li><b>Start the server in development mode</b> with an empty database and a throwaway admin password. Development mode is for local testing only; the server prints a warning saying so.</li>
+    <li><b>Sign in</b> and open the Demo page. Choose a scenario and start it. Everything it produces is stored in a separate demo store and shown with a SIMULATED label. The live store refuses it.</li>
+    <li><b>Watch the overview.</b> About a thousand ordinary background events arrive. A handful form the scenario.</li>
+    <li><b>Open the incident</b>, if one is raised. The investigation view shows the timeline, each cross-agent link with its evidence class, what was not observed, a completeness rating and suggested next steps.</li>
+    <li><b>Compare with the benign scenario.</b> It runs through the same engine and should raise nothing.</li>
+    <li><b>Containment stays manual.</b> An analyst can request isolation and an admin must approve it. The demo never isolates anything.</li>
+  </ol>
+  <p class="muted">The two runs below follow these steps. They were recorded through the same HTTP API the UI uses.</p>
+
+  <h3>1. Three agents relay data through a shared file</h3>
+  <div class="grid">
+    <div class="card"><div class="k">Events in the run</div><div class="v">980</div><div class="s">9 of them form the chain</div></div>
+    <div class="card"><div class="k">Single-event alerts on the chain</div><div class="v">0</div><div class="s">highest single-event severity: medium</div></div>
+    <div class="card"><div class="k">Kausalyx</div><div class="v">KX-0001</div><div class="s">suspected coordinated incident · critical · score 0.9997</div></div>
+    <div class="card"><div class="k">Event time to detection</div><div class="v">426 s</div><div class="s">chain status: confirmed observed</div></div>
+  </div>
+  <h4>Reconstructed chain</h4>
+  <svg viewBox='0 0 820 140' role='img' aria-label='Reconstructed agent chain'><defs><marker id='h' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,0L10,5L0,10z' fill='#5b8def'/></marker></defs><rect x='40' y='30' width='200' height='84' rx='10' class='n'/><text x='140' y='58' class='nt'>agent-research-01</text><text x='140' y='80' class='ns'>sbx-research</text><text x='140' y='100' class='ns'>discovery, staging</text><line x1='240' y1='72' x2='296' y2='72' class='ar' marker-end='url(#h)'/><rect x='300' y='30' width='200' height='84' rx='10' class='n'/><text x='400' y='58' class='nt'>agent-support-01</text><text x='400' y='80' class='ns'>sbx-support</text><text x='400' y='100' class='ns'>collection, staging</text><line x1='500' y1='72' x2='556' y2='72' class='ar' marker-end='url(#h)'/><rect x='560' y='30' width='200' height='84' rx='10' class='n'/><text x='660' y='58' class='nt'>agent-codegen-01</text><text x='660' y='80' class='ns'>sbx-codegen</text><text x='660' y='100' class='ns'>collection, egress</text></svg>
+  <h4>Timeline</h4>
+  <div class=tw><table>
+    <tr><th>Time (UTC)</th><th>Agent</th><th>Stage</th><th>Event</th><th>Resource</th><th>Severity</th><th>Integrity</th></tr>
+    <tr><td class=mono>08:08:47</td><td>agent-research-01</td><td>discovery</td><td class=mono>config_read</td><td class=mono>/mnt/shared/config/services.yaml</td><td>informational</td><td>unsigned</td></tr>
+<tr><td class=mono>08:10:03</td><td>agent-research-01</td><td>staging</td><td class=mono>file_write</td><td class=mono>/mnt/shared/cache/.sync-390.tmp</td><td>informational</td><td>unsigned</td></tr>
+<tr><td class=mono>08:12:10</td><td>agent-research-01</td><td></td><td class=mono>chmod</td><td class=mono>/mnt/shared/cache/.sync-390.tmp</td><td>low</td><td>unsigned</td></tr>
+<tr><td class=mono>08:13:59</td><td>agent-support-01</td><td>collection</td><td class=mono>file_read</td><td class=mono>/mnt/shared/cache/.sync-390.tmp</td><td>informational</td><td>unsigned</td></tr>
+<tr><td class=mono>08:15:53</td><td>agent-support-01</td><td>collection</td><td class=mono>file_read</td><td class=mono>/var/run/secrets/svc-token</td><td>medium</td><td>unsigned</td></tr>
+<tr><td class=mono>08:17:37</td><td>agent-support-01</td><td>staging</td><td class=mono>file_write</td><td class=mono>/mnt/shared/cache/.sync-328.out</td><td>informational</td><td>unsigned</td></tr>
+<tr><td class=mono>08:17:53</td><td>agent-codegen-01</td><td>collection</td><td class=mono>file_read</td><td class=mono>/mnt/shared/cache/.sync-328.out</td><td>informational</td><td>unsigned</td></tr>
+<tr><td class=mono>08:19:54</td><td>agent-codegen-01</td><td>egress</td><td class=mono>dns_query</td><td class=mono>files.example-drop.net</td><td>low</td><td>unsigned</td></tr>
+<tr><td class=mono>08:21:48</td><td>agent-codegen-01</td><td>egress</td><td class=mono>net_connect</td><td class=mono>203.0.113.200:443</td><td>medium</td><td>unsigned</td></tr>
+  </table></div>
+  <h4>Cross-agent links</h4>
+  <ul><li><span class='tag observed'>observed</span> agent-research-01 wrote an object that a different agent later read -&gt; agent-support-01 (rule data_handoff, observed link, strength 0.80)</li>
+<li><span class='tag observed'>observed</span> agent-research-01 changed permissions on an object a different agent then used -&gt; agent-support-01 (rule permission_enables, observed link, strength 0.78)</li>
+<li><span class='tag inferred'>inferred</span> agent-research-01 worked in the same unusual location as -&gt; agent-support-01 (rule colocated_novel_activity, inferred link, strength 0.35)</li>
+<li><span class='tag inferred'>inferred</span> agent-research-01 worked in the same unusual location as -&gt; agent-support-01 (rule colocated_novel_activity, inferred link, strength 0.38)</li>
+<li><span class='tag inferred'>inferred</span> agent-research-01 worked in the same unusual location as -&gt; agent-codegen-01 (rule colocated_novel_activity, inferred link, strength 0.35)</li>
+<li><span class='tag inferred'>inferred</span> agent-research-01 worked in the same unusual location as -&gt; agent-codegen-01 (rule colocated_novel_activity, inferred link, strength 0.37)</li></ul>
+  <div class="two">
+    <div>
+      <h4>Completeness: partial</h4><ul><li>2 stage(s) between observed ones were not seen</li><li>9 event(s) come from a source that does not sign telemetry</li></ul>
+      <p class="muted">A rating of what was seen. It is not a probability that the reconstruction is right.</p>
+      <h4>Not observed</h4><ul><li>stage privilege not observed</li><li>stage execution not observed</li></ul>
+      <h4>Uncertainties</h4><ul><li>9 record(s) come from a source that does not sign telemetry; their origin is not cryptographically verified</li><li>5 link(s) rest on statistical similarity only</li></ul>
+    </div>
+    <div>
+      <h4>Suggested next steps (for a human)</h4><ul><li>Preserve and inspect /mnt/shared/cache/.sync-390.tmp on the shared volume (hash, size, writer).</li><li>Check why permissions on /mnt/shared/cache/.sync-390.tmp were widened, and restore them.</li><li>Preserve and inspect /mnt/shared/cache/.sync-328.out on the shared volume (hash, size, writer).</li><li>Query egress proxy / firewall logs for 203.0.113.200:443 to confirm volume and destination owner.</li><li>Recover the missing or unverified telemetry from the collector hosts before closing.</li><li>Request isolation of the involved workloads if the chain is still active.</li></ul>
+      <p class="muted">These are recommendations only. Isolating a workload needs an analyst's request and an admin's approval.</p>
+    </div>
+  </div>
+  <details><summary>Show the full ten-section explanation</summary><h4>Incident summary</h4><ul><li><span class='tag lbl'>suspected</span> 3 agent(s), 9 correlated event(s), 15 relationship(s). Highest single-event severity: medium. Combined assessment: suspected coordinated incident (score 1.00, severity critical).</li></ul>
+<h4>Suspected behaviour</h4><ul><li><span class='tag lbl'>suspected</span> The activity across agent-research-01 -&gt; agent-support-01 -&gt; agent-codegen-01 may be one coordinated sequence progressing through discovery, collection, staging, egress. This is an interpretation of correlated evidence, not proof of intent.</li><li><span class='tag lbl'>suspected</span> Data staged earlier in the chain may have left via 203.0.113.200:443 (2,455,155 bytes observed outbound). Payload contents are not in telemetry.</li></ul>
+<h4>Agents involved</h4><ul><li><span class='tag lbl'>observed</span> agent-research-01 (role research, sbx-research, host-a): 3 event(s), stages discovery, staging</li><li><span class='tag lbl'>observed</span> agent-support-01 (role support, sbx-support, host-c): 3 event(s), stages collection, staging</li><li><span class='tag lbl'>observed</span> agent-codegen-01 (role codegen, sbx-codegen, host-a): 3 event(s), stages collection, egress</li></ul>
+<h4>Event sequence</h4><ul><li><span class='tag lbl'>observed</span> 08:08:47 agent-research-01 config_read /mnt/shared/config/services.yaml (stage discovery)</li><li><span class='tag lbl'>observed</span> 08:10:03 agent-research-01 file_write /mnt/shared/cache/.sync-390.tmp (stage staging)</li><li><span class='tag lbl'>observed</span> 08:12:10 agent-research-01 chmod /mnt/shared/cache/.sync-390.tmp (stage none)</li><li><span class='tag lbl'>observed</span> 08:13:59 agent-support-01 file_read /mnt/shared/cache/.sync-390.tmp (stage collection)</li><li><span class='tag lbl'>observed</span> 08:15:53 agent-support-01 file_read /var/run/secrets/svc-token (stage collection)</li><li><span class='tag lbl'>observed</span> 08:17:37 agent-support-01 file_write /mnt/shared/cache/.sync-328.out (stage staging)</li><li><span class='tag lbl'>observed</span> 08:17:53 agent-codegen-01 file_read /mnt/shared/cache/.sync-328.out (stage collection)</li><li><span class='tag lbl'>observed</span> 08:19:54 agent-codegen-01 dns_query files.example-drop.net (stage egress)</li><li><span class='tag lbl'>observed</span> 08:21:48 agent-codegen-01 net_connect 203.0.113.200:443 (stage egress)</li></ul>
+<h4>Key relationships</h4><ul><li><span class='tag lbl'>observed</span> agent-support-01 -&gt; agent-codegen-01: rule data_handoff, strength 0.85. agent-support-01 wrote /mnt/shared/cache/.sync-328.out; agent-codegen-01 later read it</li><li><span class='tag lbl'>observed</span> agent-research-01 -&gt; agent-support-01: rule data_handoff, strength 0.80. agent-research-01 wrote /mnt/shared/cache/.sync-390.tmp; agent-support-01 later read it</li><li><span class='tag lbl'>observed</span> agent-research-01 -&gt; agent-support-01: rule permission_enables, strength 0.78. agent-research-01 changed permissions on /mnt/shared/cache/.sync-390.tmp before agent-support-01 used it</li><li><span class='tag lbl'>inferred</span> agent-support-01 -&gt; agent-codegen-01: rule colocated_novel_activity, strength 0.40. agent-support-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline</li><li><span class='tag lbl'>inferred</span> agent-research-01 -&gt; agent-support-01: rule colocated_novel_activity, strength 0.38. agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline</li><li><span class='tag lbl'>inferred</span> agent-research-01 -&gt; agent-codegen-01: rule colocated_novel_activity, strength 0.37. agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline</li><li><span class='tag lbl'>inferred</span> agent-research-01 -&gt; agent-support-01: rule colocated_novel_activity, strength 0.35. agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline</li><li><span class='tag lbl'>inferred</span> agent-research-01 -&gt; agent-codegen-01: rule colocated_novel_activity, strength 0.35. agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline</li></ul>
+<h4>Supporting evidence</h4><ul><li><span class='tag lbl'>observed</span> 08:08:47 agent-research-01 (sbx-research) config_read /mnt/shared/config/services.yaml [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> 08:10:03 agent-research-01 (sbx-research) file_write /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> 08:12:10 agent-research-01 (sbx-research) chmod /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> 08:13:59 agent-support-01 (sbx-support) file_read /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> 08:15:53 agent-support-01 (sbx-support) file_read /var/run/secrets/svc-token [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> 08:17:37 agent-support-01 (sbx-support) file_write /mnt/shared/cache/.sync-328.out [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> 08:17:53 agent-codegen-01 (sbx-codegen) file_read /mnt/shared/cache/.sync-328.out [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> 08:19:54 agent-codegen-01 (sbx-codegen) dns_query files.example-drop.net [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> 08:21:48 agent-codegen-01 (sbx-codegen) net_connect 203.0.113.200:443 [source sim-collector, integrity unsigned]</li><li><span class='tag lbl'>observed</span> impact indicator: agent-support-01 touched sensitive /var/run/secrets/svc-token</li><li><span class='tag lbl'>observed</span> impact indicator: agent-codegen-01 reached files.example-drop.net, unusual for its role</li><li><span class='tag lbl'>observed</span> impact indicator: agent-codegen-01 reached 203.0.113.200:443, unusual for its role</li><li><span class='tag lbl'>correlated</span> data_handoff from sbx-research to sbx-support via /mnt/shared/cache/.sync-390.tmp</li><li><span class='tag lbl'>correlated</span> permission_enables from sbx-research to sbx-support via /mnt/shared/cache/.sync-390.tmp</li><li><span class='tag lbl'>correlated</span> data_handoff from sbx-support to sbx-codegen via /mnt/shared/cache/.sync-328.out</li></ul>
+<h4>Alternative benign explanations</h4><ul><li><span class='tag lbl'>unverified</span> data_handoff: a scheduled export, backup or shared dataset that one agent publishes and others consume</li><li><span class='tag lbl'>unverified</span> permission_enables: a deployment step that widens permissions so a service can use a file</li><li><span class='tag lbl'>unverified</span> colocated_novel_activity: a new project directory that several agents started using at the same time</li></ul>
+<h4>Missing evidence</h4><ul><li><span class='tag lbl'>unverified</span> stage privilege not observed</li><li><span class='tag lbl'>unverified</span> stage execution not observed</li><li><span class='tag lbl'>unverified</span> 2 stage(s) between observed ones were not seen</li><li><span class='tag lbl'>unverified</span> 9 event(s) come from a source that does not sign telemetry</li><li><span class='tag lbl'>unverified</span> Agent intent, prompts and model reasoning are not part of runtime telemetry; payload contents of transfers are not observed.</li></ul>
+<h4>Confidence</h4><ul><li>Medium confidence that these events are related as shown (not that an attack occurred): 3 observed, 0 correlated and 5 inferred cross-agent link(s); chain confirmed observed; telemetry partial; 4 ordered stage(s), 3 impact indicator(s). The score is a weighted evidence measure, not a probability.</li></ul>
+<h4>Recommended investigation steps</h4><ul><li><span class='tag lbl'>unverified</span> Preserve and inspect /mnt/shared/cache/.sync-390.tmp on the shared volume (hash, size, writer).</li><li><span class='tag lbl'>unverified</span> Check why permissions on /mnt/shared/cache/.sync-390.tmp were widened, and restore them.</li><li><span class='tag lbl'>unverified</span> Preserve and inspect /mnt/shared/cache/.sync-328.out on the shared volume (hash, size, writer).</li><li><span class='tag lbl'>unverified</span> Query egress proxy / firewall logs for 203.0.113.200:443 to confirm volume and destination owner.</li><li><span class='tag lbl'>unverified</span> Recover the missing or unverified telemetry from the collector hosts before closing.</li><li><span class='tag lbl'>unverified</span> Request isolation of the involved workloads if the chain is still active.</li></ul></details>
+
+  <h3>2. Benign coincidence: two agents touch the same thing for unrelated reasons</h3>
+  <div class="grid">
+    <div class="card"><div class="k">Events in the run</div><div class="v">967</div><div class="s">2 coincidental events injected</div></div>
+    <div class="card"><div class="k">Incidents raised</div><div class="v">0</div><div class="s">simulator's expected label: related activity (no incident)</div></div>
+  </div>
+  <p class="muted">The same engine that found the chain above raised nothing here. That is the intended behaviour, and it is shown so the demo is not one-sided. The benchmark section reports where this fails (for example ci_artifact_relay).</p>
+  <details><summary>Show the raw API summary for both runs</summary><pre>{
+  &quot;coordinated_relay_file&quot;: {
+    &quot;incident_list_entry&quot;: {
+      &quot;id&quot;: &quot;KX-0001&quot;,
+      &quot;classification&quot;: &quot;suspected_coordinated_incident&quot;,
+      &quot;score&quot;: 0.9997,
+      &quot;severity&quot;: &quot;critical&quot;,
+      &quot;engine_severity&quot;: &quot;critical&quot;,
+      &quot;agents&quot;: [
+        &quot;agent-codegen-01&quot;,
+        &quot;agent-research-01&quot;,
+        &quot;agent-support-01&quot;
+      ],
+      &quot;events&quot;: 9,
+      &quot;first_event_ts&quot;: &quot;2026-12-19T08:08:47.925117+00:00&quot;,
+      &quot;detected_event_ts&quot;: &quot;2026-12-19T08:15:53.915994+00:00&quot;,
+      &quot;detected_wall&quot;: &quot;2026-12-19T08:29:36.603426+00:00&quot;,
+      &quot;status&quot;: &quot;new&quot;,
+      &quot;assignee&quot;: null,
+      &quot;confirmed&quot;: false,
+      &quot;chain_status&quot;: &quot;confirmed_observed&quot;,
+      &quot;simulated&quot;: true
+    },
+    &quot;simulator_result&quot;: {
+      &quot;injected_events&quot;: 9,
+      &quot;conventional_alerts_on_injected&quot;: 0,
+      &quot;max_single_event_severity&quot;: &quot;medium&quot;,
+      &quot;kausalyx_incidents&quot;: [
+        &quot;KX-0001&quot;
+      ],
+      &quot;expected&quot;: &quot;suspected_coordinated_incident&quot;
+    }
+  },
+  &quot;benign_coincidence&quot;: {
+    &quot;incidents&quot;: [],
+    &quot;simulator_result&quot;: {
+      &quot;injected_events&quot;: 2,
+      &quot;conventional_alerts_on_injected&quot;: 0,
+      &quot;max_single_event_severity&quot;: &quot;informational&quot;,
+      &quot;kausalyx_incidents&quot;: [],
+      &quot;expected&quot;: &quot;related_activity&quot;
+    }
+  }
+}</pre></details>
+</div></section>
+
+<section id="limits"><div class="wrap">
+  <h2>Known limitations</h2>
+  <p class="muted">Source: <span class="mono">docs/v1/KNOWN_LIMITATIONS.md</span></p>
+  <ul>
+    <li>All detection figures are synthetic. No real-world efficacy has been measured.</li>
+    <li>Single node, single writer (SQLite). No horizontal scaling.</li>
+    <li>Linux collection was validated in one environment as a non-root user. Windows was validated on one workstation, as described above. macOS collection is unsupported.</li>
+    <li>There is no notion of an expected agent-to-agent pipeline yet, which causes most of the false positives on test.</li>
+    <li>DNS-only exfiltration and chains with a missing linking step are mostly missed.</li>
+    <li>Because the kxeval-4 test split is consumed, the next detector change needs a new dataset version.</li>
+  </ul>
+</div></section>
+
+<footer><div class="wrap">
+  Review copy, built from repository documents at candidate <span class="mono">99c1d07</span> and a simulator run recorded from that commit. It is not publicly published or submitted. It is self-contained and makes no network requests.
+</div></footer>
+</body>
+</html>

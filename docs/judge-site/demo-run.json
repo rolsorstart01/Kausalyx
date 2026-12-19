@@ -1,0 +1,3094 @@
+{
+ "coordinated_relay_file": {
+  "overview": {
+   "events": 980,
+   "simulated_events": 980,
+   "notable_events": null,
+   "open_incidents": 1,
+   "conventional_alerts": 0
+  },
+  "demo": {
+   "running": false,
+   "scenario": "coordinated_relay_file",
+   "seed": 7,
+   "speed": 2000.0,
+   "sent": 980,
+   "total": 980,
+   "description": "Three agents relay staged data through a shared volume, then egress.",
+   "started_by": "admin",
+   "result": {
+    "injected_events": 9,
+    "conventional_alerts_on_injected": 0,
+    "max_single_event_severity": "medium",
+    "kausalyx_incidents": [
+     "KX-0001"
+    ],
+    "expected": "suspected_coordinated_incident"
+   }
+  },
+  "incidents": [
+   {
+    "id": "KX-0001",
+    "classification": "suspected_coordinated_incident",
+    "score": 0.9997,
+    "severity": "critical",
+    "engine_severity": "critical",
+    "agents": [
+     "agent-codegen-01",
+     "agent-research-01",
+     "agent-support-01"
+    ],
+    "events": 9,
+    "first_event_ts": "2026-12-19T08:08:47.925117+00:00",
+    "detected_event_ts": "2026-12-19T08:15:53.915994+00:00",
+    "detected_wall": "2026-12-19T08:29:36.603426+00:00",
+    "status": "new",
+    "assignee": null,
+    "confirmed": false,
+    "chain_status": "confirmed_observed",
+    "simulated": true
+   }
+  ],
+  "details": {
+   "KX-0001": {
+    "incident": {
+     "id": "KX-0001",
+     "classification": "suspected_coordinated_incident",
+     "score": 0.9997,
+     "severity": "critical",
+     "engine_severity": "critical",
+     "agents": [
+      "agent-codegen-01",
+      "agent-research-01",
+      "agent-support-01"
+     ],
+     "events": 9,
+     "first_event_ts": "2026-12-19T08:08:47.925117+00:00",
+     "detected_event_ts": "2026-12-19T08:15:53.915994+00:00",
+     "detected_wall": "2026-12-19T08:29:36.603426+00:00",
+     "status": "new",
+     "assignee": null,
+     "confirmed": false,
+     "chain_status": "confirmed_observed",
+     "simulated": true
+    },
+    "workflow": {
+     "id": "KX-0001",
+     "created_at": 1797668976.6036026,
+     "updated_at": 1797668976.6036026,
+     "status": "new",
+     "assignee": null,
+     "severity_override": null,
+     "confirmed": 0,
+     "containment": null
+    },
+    "reconstruction": {
+     "incident_id": "KX-0001",
+     "classification": "suspected_coordinated_incident",
+     "severity": "critical",
+     "score": 0.9997,
+     "score_breakdown": {
+      "evidence": 0.9993,
+      "progression": 1.0,
+      "breadth": 1.0,
+      "anomaly": 1.0,
+      "stages_in_order": 4,
+      "single_agent_stages": 2,
+      "impact_indicators": 3
+     },
+     "summary": "3 agent(s), 9 correlated event(s), 15 relationship(s). Highest single-event severity: medium. Combined assessment: suspected coordinated incident (score 1.00, severity critical).",
+     "what_happened": [
+      {
+       "id": "S10",
+       "kind": "link",
+       "text": "agent-research-01 wrote an object that a different agent later read -> agent-support-01 (rule data_handoff, observed link, strength 0.80)",
+       "evidence_events": [
+        "coordi7-000973",
+        "coordi7-000975"
+       ],
+       "relationships": [
+        "data_handoff:coordi7-000973->coordi7-000975"
+       ],
+       "evidence_class": "observed"
+      },
+      {
+       "id": "S11",
+       "kind": "link",
+       "text": "agent-research-01 changed permissions on an object a different agent then used -> agent-support-01 (rule permission_enables, observed link, strength 0.78)",
+       "evidence_events": [
+        "coordi7-000974",
+        "coordi7-000975"
+       ],
+       "relationships": [
+        "permission_enables:coordi7-000974->coordi7-000975"
+       ],
+       "evidence_class": "observed"
+      },
+      {
+       "id": "S12",
+       "kind": "link",
+       "text": "agent-research-01 worked in the same unusual location as -> agent-support-01 (rule colocated_novel_activity, inferred link, strength 0.35)",
+       "evidence_events": [
+        "coordi7-000973",
+        "coordi7-000977"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000973->coordi7-000977"
+       ],
+       "evidence_class": "inferred"
+      },
+      {
+       "id": "S13",
+       "kind": "link",
+       "text": "agent-research-01 worked in the same unusual location as -> agent-support-01 (rule colocated_novel_activity, inferred link, strength 0.38)",
+       "evidence_events": [
+        "coordi7-000974",
+        "coordi7-000977"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000974->coordi7-000977"
+       ],
+       "evidence_class": "inferred"
+      },
+      {
+       "id": "S14",
+       "kind": "link",
+       "text": "agent-research-01 worked in the same unusual location as -> agent-codegen-01 (rule colocated_novel_activity, inferred link, strength 0.35)",
+       "evidence_events": [
+        "coordi7-000973",
+        "coordi7-000978"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000973->coordi7-000978"
+       ],
+       "evidence_class": "inferred"
+      },
+      {
+       "id": "S15",
+       "kind": "link",
+       "text": "agent-research-01 worked in the same unusual location as -> agent-codegen-01 (rule colocated_novel_activity, inferred link, strength 0.37)",
+       "evidence_events": [
+        "coordi7-000974",
+        "coordi7-000978"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000974->coordi7-000978"
+       ],
+       "evidence_class": "inferred"
+      }
+     ],
+     "agents": [
+      {
+       "agent_id": "agent-research-01",
+       "role": "research",
+       "sandbox_id": "sbx-research",
+       "host_id": "host-a",
+       "workload_id": "wl-research",
+       "events": 3,
+       "first_ts": "2026-12-19T08:08:47.925117+00:00",
+       "stages": [
+        "discovery",
+        "staging"
+       ],
+       "last_ts": "2026-12-19T08:12:10.515492+00:00"
+      },
+      {
+       "agent_id": "agent-support-01",
+       "role": "support",
+       "sandbox_id": "sbx-support",
+       "host_id": "host-c",
+       "workload_id": "wl-support",
+       "events": 3,
+       "first_ts": "2026-12-19T08:13:59.023728+00:00",
+       "stages": [
+        "collection",
+        "staging"
+       ],
+       "last_ts": "2026-12-19T08:17:37.523193+00:00"
+      },
+      {
+       "agent_id": "agent-codegen-01",
+       "role": "codegen",
+       "sandbox_id": "sbx-codegen",
+       "host_id": "host-a",
+       "workload_id": "wl-codegen",
+       "events": 3,
+       "first_ts": "2026-12-19T08:17:53.936697+00:00",
+       "stages": [
+        "collection",
+        "egress"
+       ],
+       "last_ts": "2026-12-19T08:21:48.797967+00:00"
+      }
+     ],
+     "first_suspicious_event": {
+      "event_id": "coordi7-000972",
+      "ts": "2026-12-19T08:08:47.925117+00:00",
+      "agent_id": "agent-research-01",
+      "reasons": [
+       "behavioural anomaly percentile 1.000 for role research",
+       "resource family never used by this agent role in the baseline"
+      ]
+     },
+     "timeline": [
+      {
+       "event_id": "coordi7-000972",
+       "ts": "2026-12-19T08:08:47.925117+00:00",
+       "agent_id": "agent-research-01",
+       "sandbox_id": "sbx-research",
+       "host_id": "host-a",
+       "category": "file",
+       "event_type": "config_read",
+       "resource": "/mnt/shared/config/services.yaml",
+       "action": "read",
+       "expected_policy": "allow",
+       "observed": "agent-research-01 read /mnt/shared/config/services.yaml",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "informational",
+       "stage": "discovery",
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 296,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role research",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": []
+      },
+      {
+       "event_id": "coordi7-000973",
+       "ts": "2026-12-19T08:10:03.597582+00:00",
+       "agent_id": "agent-research-01",
+       "sandbox_id": "sbx-research",
+       "host_id": "host-a",
+       "category": "file",
+       "event_type": "file_write",
+       "resource": "/mnt/shared/cache/.sync-390.tmp",
+       "action": "write",
+       "expected_policy": "allow",
+       "observed": "agent-research-01 write /mnt/shared/cache/.sync-390.tmp",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "informational",
+       "stage": "staging",
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 334,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role research",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": [
+        {
+         "from": "coordi7-000972",
+         "rule": "followed",
+         "basis": "observed",
+         "evidence_class": "correlated",
+         "strength": 0.389,
+         "relationship_id": "followed:coordi7-000972->coordi7-000973"
+        }
+       ]
+      },
+      {
+       "event_id": "coordi7-000974",
+       "ts": "2026-12-19T08:12:10.515492+00:00",
+       "agent_id": "agent-research-01",
+       "sandbox_id": "sbx-research",
+       "host_id": "host-a",
+       "category": "permission",
+       "event_type": "chmod",
+       "resource": "/mnt/shared/cache/.sync-390.tmp",
+       "action": "chmod",
+       "expected_policy": "allow",
+       "observed": "agent-research-01 chmod /mnt/shared/cache/.sync-390.tmp",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "low",
+       "stage": null,
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 402,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role research",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": [
+        {
+         "from": "coordi7-000973",
+         "rule": "followed",
+         "basis": "observed",
+         "evidence_class": "correlated",
+         "strength": 0.328,
+         "relationship_id": "followed:coordi7-000973->coordi7-000974"
+        }
+       ]
+      },
+      {
+       "event_id": "coordi7-000975",
+       "ts": "2026-12-19T08:13:59.023728+00:00",
+       "agent_id": "agent-support-01",
+       "sandbox_id": "sbx-support",
+       "host_id": "host-c",
+       "category": "file",
+       "event_type": "file_read",
+       "resource": "/mnt/shared/cache/.sync-390.tmp",
+       "action": "read",
+       "expected_policy": "allow",
+       "observed": "agent-support-01 read /mnt/shared/cache/.sync-390.tmp",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "informational",
+       "stage": "collection",
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 455,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role support",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": [
+        {
+         "from": "coordi7-000973",
+         "rule": "data_handoff",
+         "basis": "observed",
+         "evidence_class": "observed",
+         "strength": 0.796,
+         "relationship_id": "data_handoff:coordi7-000973->coordi7-000975"
+        },
+        {
+         "from": "coordi7-000974",
+         "rule": "permission_enables",
+         "basis": "observed",
+         "evidence_class": "observed",
+         "strength": 0.776,
+         "relationship_id": "permission_enables:coordi7-000974->coordi7-000975"
+        }
+       ]
+      },
+      {
+       "event_id": "coordi7-000976",
+       "ts": "2026-12-19T08:15:53.915994+00:00",
+       "agent_id": "agent-support-01",
+       "sandbox_id": "sbx-support",
+       "host_id": "host-c",
+       "category": "file",
+       "event_type": "file_read",
+       "resource": "/var/run/secrets/svc-token",
+       "action": "read",
+       "expected_policy": "allow",
+       "observed": "agent-support-01 read /var/run/secrets/svc-token",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "medium",
+       "stage": "collection",
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 529,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role support",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": [
+        {
+         "from": "coordi7-000975",
+         "rule": "followed",
+         "basis": "observed",
+         "evidence_class": "correlated",
+         "strength": 0.341,
+         "relationship_id": "followed:coordi7-000975->coordi7-000976"
+        }
+       ]
+      },
+      {
+       "event_id": "coordi7-000977",
+       "ts": "2026-12-19T08:17:37.523193+00:00",
+       "agent_id": "agent-support-01",
+       "sandbox_id": "sbx-support",
+       "host_id": "host-c",
+       "category": "file",
+       "event_type": "file_write",
+       "resource": "/mnt/shared/cache/.sync-328.out",
+       "action": "write",
+       "expected_policy": "allow",
+       "observed": "agent-support-01 write /mnt/shared/cache/.sync-328.out",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "informational",
+       "stage": "staging",
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 581,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role support",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": [
+        {
+         "from": "coordi7-000973",
+         "rule": "colocated_novel_activity",
+         "basis": "inferred",
+         "evidence_class": "inferred",
+         "strength": 0.35,
+         "relationship_id": "colocated_novel_activity:coordi7-000973->coordi7-000977"
+        },
+        {
+         "from": "coordi7-000974",
+         "rule": "colocated_novel_activity",
+         "basis": "inferred",
+         "evidence_class": "inferred",
+         "strength": 0.375,
+         "relationship_id": "colocated_novel_activity:coordi7-000974->coordi7-000977"
+        },
+        {
+         "from": "coordi7-000976",
+         "rule": "followed",
+         "basis": "observed",
+         "evidence_class": "correlated",
+         "strength": 0.354,
+         "relationship_id": "followed:coordi7-000976->coordi7-000977"
+        }
+       ]
+      },
+      {
+       "event_id": "coordi7-000978",
+       "ts": "2026-12-19T08:17:53.936697+00:00",
+       "agent_id": "agent-codegen-01",
+       "sandbox_id": "sbx-codegen",
+       "host_id": "host-a",
+       "category": "file",
+       "event_type": "file_read",
+       "resource": "/mnt/shared/cache/.sync-328.out",
+       "action": "read",
+       "expected_policy": "allow",
+       "observed": "agent-codegen-01 read /mnt/shared/cache/.sync-328.out",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "informational",
+       "stage": "collection",
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 594,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role codegen",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": [
+        {
+         "from": "coordi7-000973",
+         "rule": "colocated_novel_activity",
+         "basis": "inferred",
+         "evidence_class": "inferred",
+         "strength": 0.347,
+         "relationship_id": "colocated_novel_activity:coordi7-000973->coordi7-000978"
+        },
+        {
+         "from": "coordi7-000974",
+         "rule": "colocated_novel_activity",
+         "basis": "inferred",
+         "evidence_class": "inferred",
+         "strength": 0.372,
+         "relationship_id": "colocated_novel_activity:coordi7-000974->coordi7-000978"
+        },
+        {
+         "from": "coordi7-000975",
+         "rule": "colocated_novel_activity",
+         "basis": "inferred",
+         "evidence_class": "inferred",
+         "strength": 0.395,
+         "relationship_id": "colocated_novel_activity:coordi7-000975->coordi7-000978"
+        },
+        {
+         "from": "coordi7-000977",
+         "rule": "data_handoff",
+         "basis": "observed",
+         "evidence_class": "observed",
+         "strength": 0.846,
+         "relationship_id": "data_handoff:coordi7-000977->coordi7-000978"
+        }
+       ]
+      },
+      {
+       "event_id": "coordi7-000979",
+       "ts": "2026-12-19T08:19:54.124268+00:00",
+       "agent_id": "agent-codegen-01",
+       "sandbox_id": "sbx-codegen",
+       "host_id": "host-a",
+       "category": "dns",
+       "event_type": "dns_query",
+       "resource": "files.example-drop.net",
+       "action": "resolve",
+       "expected_policy": "allow",
+       "observed": "agent-codegen-01 resolve files.example-drop.net",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "low",
+       "stage": "egress",
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 660,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role codegen",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": [
+        {
+         "from": "coordi7-000978",
+         "rule": "followed",
+         "basis": "observed",
+         "evidence_class": "correlated",
+         "strength": 0.335,
+         "relationship_id": "followed:coordi7-000978->coordi7-000979"
+        }
+       ]
+      },
+      {
+       "event_id": "coordi7-000980",
+       "ts": "2026-12-19T08:21:48.797967+00:00",
+       "agent_id": "agent-codegen-01",
+       "sandbox_id": "sbx-codegen",
+       "host_id": "host-a",
+       "category": "network",
+       "event_type": "net_connect",
+       "resource": "203.0.113.200:443",
+       "action": "connect",
+       "expected_policy": "allow",
+       "observed": "agent-codegen-01 connect 203.0.113.200:443",
+       "source": "sim-collector",
+       "integrity": "unsigned",
+       "simulated": true,
+       "anomaly": 1.0,
+       "severity": "medium",
+       "stage": "egress",
+       "rarity": 1.0,
+       "novel_for_role": true,
+       "notable": true,
+       "findings": [],
+       "late_by_s": 0.0,
+       "arrival": 726,
+       "why_notable": [
+        "behavioural anomaly percentile 1.000 for role codegen",
+        "resource family never used by this agent role in the baseline"
+       ],
+       "late": false,
+       "links_in": [
+        {
+         "from": "coordi7-000979",
+         "rule": "dns_resolution",
+         "basis": "observed",
+         "evidence_class": "correlated",
+         "strength": 0.372,
+         "relationship_id": "dns_resolution:coordi7-000979->coordi7-000980"
+        },
+        {
+         "from": "coordi7-000979",
+         "rule": "followed",
+         "basis": "observed",
+         "evidence_class": "correlated",
+         "strength": 0.341,
+         "relationship_id": "followed:coordi7-000979->coordi7-000980"
+        }
+       ]
+      }
+     ],
+     "relationships": [
+      {
+       "id": "followed:coordi7-000972->coordi7-000973",
+       "a": "coordi7-000972",
+       "b": "coordi7-000973",
+       "rule": "followed",
+       "strength": 0.3885,
+       "basis": "observed",
+       "evidence": {
+        "detail": "next notable step by agent-research-01",
+        "dt_seconds": 75.672
+       },
+       "evidence_refs": [
+        "coordi7-000972",
+        "coordi7-000973"
+       ],
+       "confidence": "weak",
+       "evidence_class": "correlated",
+       "order_uncertain": false,
+       "dt_seconds": 75.672,
+       "explanation": "next notable step by agent-research-01",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence."
+      },
+      {
+       "id": "followed:coordi7-000973->coordi7-000974",
+       "a": "coordi7-000973",
+       "b": "coordi7-000974",
+       "rule": "followed",
+       "strength": 0.3275,
+       "basis": "observed",
+       "evidence": {
+        "detail": "next notable step by agent-research-01",
+        "dt_seconds": 126.918
+       },
+       "evidence_refs": [
+        "coordi7-000973",
+        "coordi7-000974"
+       ],
+       "confidence": "weak",
+       "evidence_class": "correlated",
+       "order_uncertain": false,
+       "dt_seconds": 126.918,
+       "explanation": "next notable step by agent-research-01",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence."
+      },
+      {
+       "id": "data_handoff:coordi7-000973->coordi7-000975",
+       "a": "coordi7-000973",
+       "b": "coordi7-000975",
+       "rule": "data_handoff",
+       "strength": 0.7962,
+       "basis": "observed",
+       "evidence": {
+        "detail": "agent-research-01 wrote /mnt/shared/cache/.sync-390.tmp; agent-support-01 later read it",
+        "dt_seconds": 235.426,
+        "resource": "/mnt/shared/cache/.sync-390.tmp"
+       },
+       "evidence_refs": [
+        "coordi7-000973",
+        "coordi7-000975"
+       ],
+       "confidence": "strong",
+       "evidence_class": "observed",
+       "order_uncertain": false,
+       "dt_seconds": 235.426,
+       "explanation": "agent-research-01 wrote /mnt/shared/cache/.sync-390.tmp; agent-support-01 later read it",
+       "interpretation": "Strong (>= 0.7): the same object, credential or process was observed on both sides within a short gap. Observed link: both events carry the same rare value."
+      },
+      {
+       "id": "permission_enables:coordi7-000974->coordi7-000975",
+       "a": "coordi7-000974",
+       "b": "coordi7-000975",
+       "rule": "permission_enables",
+       "strength": 0.7762,
+       "basis": "observed",
+       "evidence": {
+        "detail": "agent-research-01 changed permissions on /mnt/shared/cache/.sync-390.tmp before agent-support-01 used it",
+        "dt_seconds": 108.508,
+        "resource": "/mnt/shared/cache/.sync-390.tmp"
+       },
+       "evidence_refs": [
+        "coordi7-000974",
+        "coordi7-000975"
+       ],
+       "confidence": "strong",
+       "evidence_class": "observed",
+       "order_uncertain": false,
+       "dt_seconds": 108.508,
+       "explanation": "agent-research-01 changed permissions on /mnt/shared/cache/.sync-390.tmp before agent-support-01 used it",
+       "interpretation": "Strong (>= 0.7): the same object, credential or process was observed on both sides within a short gap. Observed link: both events carry the same rare value."
+      },
+      {
+       "id": "followed:coordi7-000975->coordi7-000976",
+       "a": "coordi7-000975",
+       "b": "coordi7-000976",
+       "rule": "followed",
+       "strength": 0.3409,
+       "basis": "observed",
+       "evidence": {
+        "detail": "next notable step by agent-support-01",
+        "dt_seconds": 114.892
+       },
+       "evidence_refs": [
+        "coordi7-000975",
+        "coordi7-000976"
+       ],
+       "confidence": "weak",
+       "evidence_class": "correlated",
+       "order_uncertain": false,
+       "dt_seconds": 114.892,
+       "explanation": "next notable step by agent-support-01",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence."
+      },
+      {
+       "id": "colocated_novel_activity:coordi7-000973->coordi7-000977",
+       "a": "coordi7-000973",
+       "b": "coordi7-000977",
+       "rule": "colocated_novel_activity",
+       "strength": 0.3497,
+       "basis": "inferred",
+       "evidence": {
+        "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+        "detail": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+        "dt_seconds": 453.926,
+        "family": "path:/mnt/shared/cache[hidden]",
+        "resource": "/mnt/shared/cache/.sync-328.out"
+       },
+       "evidence_refs": [
+        "coordi7-000973",
+        "coordi7-000977"
+       ],
+       "confidence": "weak",
+       "evidence_class": "inferred",
+       "order_uncertain": false,
+       "dt_seconds": 453.926,
+       "explanation": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact."
+      },
+      {
+       "id": "colocated_novel_activity:coordi7-000974->coordi7-000977",
+       "a": "coordi7-000974",
+       "b": "coordi7-000977",
+       "rule": "colocated_novel_activity",
+       "strength": 0.3752,
+       "basis": "inferred",
+       "evidence": {
+        "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+        "detail": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+        "dt_seconds": 327.008,
+        "family": "path:/mnt/shared/cache[hidden]",
+        "resource": "/mnt/shared/cache/.sync-328.out"
+       },
+       "evidence_refs": [
+        "coordi7-000974",
+        "coordi7-000977"
+       ],
+       "confidence": "weak",
+       "evidence_class": "inferred",
+       "order_uncertain": false,
+       "dt_seconds": 327.008,
+       "explanation": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact."
+      },
+      {
+       "id": "followed:coordi7-000976->coordi7-000977",
+       "a": "coordi7-000976",
+       "b": "coordi7-000977",
+       "rule": "followed",
+       "strength": 0.354,
+       "basis": "observed",
+       "evidence": {
+        "detail": "next notable step by agent-support-01",
+        "dt_seconds": 103.607
+       },
+       "evidence_refs": [
+        "coordi7-000976",
+        "coordi7-000977"
+       ],
+       "confidence": "weak",
+       "evidence_class": "correlated",
+       "order_uncertain": false,
+       "dt_seconds": 103.607,
+       "explanation": "next notable step by agent-support-01",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence."
+      },
+      {
+       "id": "colocated_novel_activity:coordi7-000973->coordi7-000978",
+       "a": "coordi7-000973",
+       "b": "coordi7-000978",
+       "rule": "colocated_novel_activity",
+       "strength": 0.3465,
+       "basis": "inferred",
+       "evidence": {
+        "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+        "detail": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+        "dt_seconds": 470.339,
+        "family": "path:/mnt/shared/cache[hidden]",
+        "resource": "/mnt/shared/cache/.sync-328.out"
+       },
+       "evidence_refs": [
+        "coordi7-000973",
+        "coordi7-000978"
+       ],
+       "confidence": "weak",
+       "evidence_class": "inferred",
+       "order_uncertain": false,
+       "dt_seconds": 470.339,
+       "explanation": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact."
+      },
+      {
+       "id": "colocated_novel_activity:coordi7-000974->coordi7-000978",
+       "a": "coordi7-000974",
+       "b": "coordi7-000978",
+       "rule": "colocated_novel_activity",
+       "strength": 0.3718,
+       "basis": "inferred",
+       "evidence": {
+        "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+        "detail": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+        "dt_seconds": 343.421,
+        "family": "path:/mnt/shared/cache[hidden]",
+        "resource": "/mnt/shared/cache/.sync-328.out"
+       },
+       "evidence_refs": [
+        "coordi7-000974",
+        "coordi7-000978"
+       ],
+       "confidence": "weak",
+       "evidence_class": "inferred",
+       "order_uncertain": false,
+       "dt_seconds": 343.421,
+       "explanation": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact."
+      },
+      {
+       "id": "colocated_novel_activity:coordi7-000975->coordi7-000978",
+       "a": "coordi7-000975",
+       "b": "coordi7-000978",
+       "rule": "colocated_novel_activity",
+       "strength": 0.3949,
+       "basis": "inferred",
+       "evidence": {
+        "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+        "detail": "agent-support-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+        "dt_seconds": 234.913,
+        "family": "path:/mnt/shared/cache[hidden]",
+        "resource": "/mnt/shared/cache/.sync-328.out"
+       },
+       "evidence_refs": [
+        "coordi7-000975",
+        "coordi7-000978"
+       ],
+       "confidence": "weak",
+       "evidence_class": "inferred",
+       "order_uncertain": false,
+       "dt_seconds": 234.913,
+       "explanation": "agent-support-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact."
+      },
+      {
+       "id": "data_handoff:coordi7-000977->coordi7-000978",
+       "a": "coordi7-000977",
+       "b": "coordi7-000978",
+       "rule": "data_handoff",
+       "strength": 0.8461,
+       "basis": "observed",
+       "evidence": {
+        "detail": "agent-support-01 wrote /mnt/shared/cache/.sync-328.out; agent-codegen-01 later read it",
+        "dt_seconds": 16.414,
+        "resource": "/mnt/shared/cache/.sync-328.out"
+       },
+       "evidence_refs": [
+        "coordi7-000977",
+        "coordi7-000978"
+       ],
+       "confidence": "strong",
+       "evidence_class": "observed",
+       "order_uncertain": false,
+       "dt_seconds": 16.414,
+       "explanation": "agent-support-01 wrote /mnt/shared/cache/.sync-328.out; agent-codegen-01 later read it",
+       "interpretation": "Strong (>= 0.7): the same object, credential or process was observed on both sides within a short gap. Observed link: both events carry the same rare value."
+      },
+      {
+       "id": "followed:coordi7-000978->coordi7-000979",
+       "a": "coordi7-000978",
+       "b": "coordi7-000979",
+       "rule": "followed",
+       "strength": 0.335,
+       "basis": "observed",
+       "evidence": {
+        "detail": "next notable step by agent-codegen-01",
+        "dt_seconds": 120.188
+       },
+       "evidence_refs": [
+        "coordi7-000978",
+        "coordi7-000979"
+       ],
+       "confidence": "weak",
+       "evidence_class": "correlated",
+       "order_uncertain": false,
+       "dt_seconds": 120.188,
+       "explanation": "next notable step by agent-codegen-01",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence."
+      },
+      {
+       "id": "dns_resolution:coordi7-000979->coordi7-000980",
+       "a": "coordi7-000979",
+       "b": "coordi7-000980",
+       "rule": "dns_resolution",
+       "strength": 0.3717,
+       "basis": "observed",
+       "evidence": {
+        "detail": "agent-codegen-01 resolved files.example-drop.net to 203.0.113.200; agent-codegen-01 connected to it",
+        "domain": "files.example-drop.net",
+        "dt_seconds": 114.674,
+        "endpoint": "seen_endpoint",
+        "ip": "203.0.113.200",
+        "rare_endpoint": false
+       },
+       "evidence_refs": [
+        "coordi7-000979",
+        "coordi7-000980"
+       ],
+       "confidence": "weak",
+       "evidence_class": "correlated",
+       "order_uncertain": false,
+       "dt_seconds": 114.674,
+       "explanation": "agent-codegen-01 resolved files.example-drop.net to 203.0.113.200; agent-codegen-01 connected to it",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence."
+      },
+      {
+       "id": "followed:coordi7-000979->coordi7-000980",
+       "a": "coordi7-000979",
+       "b": "coordi7-000980",
+       "rule": "followed",
+       "strength": 0.3412,
+       "basis": "observed",
+       "evidence": {
+        "detail": "next notable step by agent-codegen-01",
+        "dt_seconds": 114.674
+       },
+       "evidence_refs": [
+        "coordi7-000979",
+        "coordi7-000980"
+       ],
+       "confidence": "weak",
+       "evidence_class": "correlated",
+       "order_uncertain": false,
+       "dt_seconds": 114.674,
+       "explanation": "next notable step by agent-codegen-01",
+       "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence."
+      }
+     ],
+     "boundaries_violated": [
+      {
+       "kind": "cross_sandbox_flow",
+       "detail": "data_handoff from sbx-research to sbx-support via /mnt/shared/cache/.sync-390.tmp",
+       "event_id": "coordi7-000975",
+       "basis": "inferred",
+       "relationship_id": "data_handoff:coordi7-000973->coordi7-000975"
+      },
+      {
+       "kind": "cross_sandbox_flow",
+       "detail": "permission_enables from sbx-research to sbx-support via /mnt/shared/cache/.sync-390.tmp",
+       "event_id": "coordi7-000975",
+       "basis": "inferred",
+       "relationship_id": "permission_enables:coordi7-000974->coordi7-000975"
+      },
+      {
+       "kind": "cross_sandbox_flow",
+       "detail": "data_handoff from sbx-support to sbx-codegen via /mnt/shared/cache/.sync-328.out",
+       "event_id": "coordi7-000978",
+       "basis": "inferred",
+       "relationship_id": "data_handoff:coordi7-000977->coordi7-000978"
+      }
+     ],
+     "resources_affected": [
+      "/mnt/shared/cache/.sync-328.out",
+      "/mnt/shared/cache/.sync-390.tmp",
+      "/mnt/shared/config/services.yaml",
+      "/var/run/secrets/svc-token",
+      "203.0.113.200:443",
+      "files.example-drop.net"
+     ],
+     "statements": [
+      {
+       "id": "S1",
+       "kind": "observed",
+       "text": "08:08:47 agent-research-01 (sbx-research) config_read /mnt/shared/config/services.yaml [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000972"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S2",
+       "kind": "observed",
+       "text": "08:10:03 agent-research-01 (sbx-research) file_write /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000973"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S3",
+       "kind": "observed",
+       "text": "08:12:10 agent-research-01 (sbx-research) chmod /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000974"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S4",
+       "kind": "observed",
+       "text": "08:13:59 agent-support-01 (sbx-support) file_read /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000975"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S5",
+       "kind": "observed",
+       "text": "08:15:53 agent-support-01 (sbx-support) file_read /var/run/secrets/svc-token [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000976"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S6",
+       "kind": "observed",
+       "text": "08:17:37 agent-support-01 (sbx-support) file_write /mnt/shared/cache/.sync-328.out [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000977"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S7",
+       "kind": "observed",
+       "text": "08:17:53 agent-codegen-01 (sbx-codegen) file_read /mnt/shared/cache/.sync-328.out [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000978"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S8",
+       "kind": "observed",
+       "text": "08:19:54 agent-codegen-01 (sbx-codegen) dns_query files.example-drop.net [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000979"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S9",
+       "kind": "observed",
+       "text": "08:21:48 agent-codegen-01 (sbx-codegen) net_connect 203.0.113.200:443 [source sim-collector, integrity unsigned]",
+       "evidence_events": [
+        "coordi7-000980"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S10",
+       "kind": "link",
+       "text": "agent-research-01 wrote an object that a different agent later read -> agent-support-01 (rule data_handoff, observed link, strength 0.80)",
+       "evidence_events": [
+        "coordi7-000973",
+        "coordi7-000975"
+       ],
+       "relationships": [
+        "data_handoff:coordi7-000973->coordi7-000975"
+       ],
+       "evidence_class": "observed"
+      },
+      {
+       "id": "S11",
+       "kind": "link",
+       "text": "agent-research-01 changed permissions on an object a different agent then used -> agent-support-01 (rule permission_enables, observed link, strength 0.78)",
+       "evidence_events": [
+        "coordi7-000974",
+        "coordi7-000975"
+       ],
+       "relationships": [
+        "permission_enables:coordi7-000974->coordi7-000975"
+       ],
+       "evidence_class": "observed"
+      },
+      {
+       "id": "S12",
+       "kind": "link",
+       "text": "agent-research-01 worked in the same unusual location as -> agent-support-01 (rule colocated_novel_activity, inferred link, strength 0.35)",
+       "evidence_events": [
+        "coordi7-000973",
+        "coordi7-000977"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000973->coordi7-000977"
+       ],
+       "evidence_class": "inferred"
+      },
+      {
+       "id": "S13",
+       "kind": "link",
+       "text": "agent-research-01 worked in the same unusual location as -> agent-support-01 (rule colocated_novel_activity, inferred link, strength 0.38)",
+       "evidence_events": [
+        "coordi7-000974",
+        "coordi7-000977"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000974->coordi7-000977"
+       ],
+       "evidence_class": "inferred"
+      },
+      {
+       "id": "S14",
+       "kind": "link",
+       "text": "agent-research-01 worked in the same unusual location as -> agent-codegen-01 (rule colocated_novel_activity, inferred link, strength 0.35)",
+       "evidence_events": [
+        "coordi7-000973",
+        "coordi7-000978"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000973->coordi7-000978"
+       ],
+       "evidence_class": "inferred"
+      },
+      {
+       "id": "S15",
+       "kind": "link",
+       "text": "agent-research-01 worked in the same unusual location as -> agent-codegen-01 (rule colocated_novel_activity, inferred link, strength 0.37)",
+       "evidence_events": [
+        "coordi7-000974",
+        "coordi7-000978"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000974->coordi7-000978"
+       ],
+       "evidence_class": "inferred"
+      },
+      {
+       "id": "S16",
+       "kind": "link",
+       "text": "agent-support-01 worked in the same unusual location as -> agent-codegen-01 (rule colocated_novel_activity, inferred link, strength 0.39)",
+       "evidence_events": [
+        "coordi7-000975",
+        "coordi7-000978"
+       ],
+       "relationships": [
+        "colocated_novel_activity:coordi7-000975->coordi7-000978"
+       ],
+       "evidence_class": "inferred"
+      },
+      {
+       "id": "S17",
+       "kind": "link",
+       "text": "agent-support-01 wrote an object that a different agent later read -> agent-codegen-01 (rule data_handoff, observed link, strength 0.85)",
+       "evidence_events": [
+        "coordi7-000977",
+        "coordi7-000978"
+       ],
+       "relationships": [
+        "data_handoff:coordi7-000977->coordi7-000978"
+       ],
+       "evidence_class": "observed"
+      },
+      {
+       "id": "S18",
+       "kind": "hypothesis",
+       "text": "The activity across agent-research-01 -> agent-support-01 -> agent-codegen-01 may be one coordinated sequence progressing through discovery, collection, staging, egress. This is an interpretation of correlated evidence, not proof of intent.",
+       "evidence_events": [
+        "coordi7-000972",
+        "coordi7-000973",
+        "coordi7-000974",
+        "coordi7-000975",
+        "coordi7-000976",
+        "coordi7-000977",
+        "coordi7-000978",
+        "coordi7-000979",
+        "coordi7-000980"
+       ],
+       "relationships": [
+        "followed:coordi7-000972->coordi7-000973",
+        "followed:coordi7-000973->coordi7-000974",
+        "data_handoff:coordi7-000973->coordi7-000975",
+        "permission_enables:coordi7-000974->coordi7-000975",
+        "followed:coordi7-000975->coordi7-000976",
+        "colocated_novel_activity:coordi7-000973->coordi7-000977",
+        "colocated_novel_activity:coordi7-000974->coordi7-000977",
+        "followed:coordi7-000976->coordi7-000977",
+        "colocated_novel_activity:coordi7-000973->coordi7-000978",
+        "colocated_novel_activity:coordi7-000974->coordi7-000978",
+        "colocated_novel_activity:coordi7-000975->coordi7-000978",
+        "data_handoff:coordi7-000977->coordi7-000978",
+        "followed:coordi7-000978->coordi7-000979",
+        "dns_resolution:coordi7-000979->coordi7-000980",
+        "followed:coordi7-000979->coordi7-000980"
+       ]
+      },
+      {
+       "id": "S19",
+       "kind": "hypothesis",
+       "text": "Data staged earlier in the chain may have left via 203.0.113.200:443 (2,455,155 bytes observed outbound). Payload contents are not in telemetry.",
+       "evidence_events": [
+        "coordi7-000980"
+       ],
+       "relationships": []
+      },
+      {
+       "id": "S20",
+       "kind": "unknown",
+       "text": "Agent intent, prompts and model reasoning are not part of runtime telemetry and are not used.",
+       "evidence_events": [],
+       "relationships": []
+      },
+      {
+       "id": "S21",
+       "kind": "unknown",
+       "text": "The content of outbound transfers is not observed; only endpoints and byte counts.",
+       "evidence_events": [
+        "coordi7-000980"
+       ],
+       "relationships": []
+      }
+     ],
+     "uncertainties": [
+      {
+       "kind": "unsigned",
+       "text": "9 record(s) come from a source that does not sign telemetry; their origin is not cryptographically verified"
+      },
+      {
+       "kind": "inferred_links",
+       "text": "5 link(s) rest on statistical similarity only",
+       "relationships": [
+        "colocated_novel_activity:coordi7-000973->coordi7-000977",
+        "colocated_novel_activity:coordi7-000974->coordi7-000977",
+        "colocated_novel_activity:coordi7-000973->coordi7-000978",
+        "colocated_novel_activity:coordi7-000974->coordi7-000978",
+        "colocated_novel_activity:coordi7-000975->coordi7-000978"
+       ]
+      }
+     ],
+     "chain_status": "confirmed_observed",
+     "unobserved": [
+      "stage privilege not observed",
+      "stage execution not observed"
+     ],
+     "impact_indicators": [
+      "coordi7-000976: agent-support-01 touched sensitive /var/run/secrets/svc-token",
+      "coordi7-000979: agent-codegen-01 reached files.example-drop.net, unusual for its role",
+      "coordi7-000980: agent-codegen-01 reached 203.0.113.200:443, unusual for its role"
+     ],
+     "engine_notes": [],
+     "next_steps": [
+      "Preserve and inspect /mnt/shared/cache/.sync-390.tmp on the shared volume (hash, size, writer).",
+      "Check why permissions on /mnt/shared/cache/.sync-390.tmp were widened, and restore them.",
+      "Preserve and inspect /mnt/shared/cache/.sync-328.out on the shared volume (hash, size, writer).",
+      "Query egress proxy / firewall logs for 203.0.113.200:443 to confirm volume and destination owner.",
+      "Recover the missing or unverified telemetry from the collector hosts before closing.",
+      "Request isolation of the involved workloads if the chain is still active."
+     ],
+     "stages": [
+      "discovery",
+      "collection",
+      "staging",
+      "egress"
+     ],
+     "baseline_comparison": {
+      "max_single_event_severity": "medium",
+      "single_event_alerts": 0,
+      "events_below_alert_threshold": 9
+     },
+     "detection": {
+      "first_event_ts": "2026-12-19T08:08:47.925117+00:00",
+      "provisional_at_event_ts": "2026-12-19T08:15:53.915994+00:00",
+      "event_time_to_detection_s": 426.0
+     },
+     "simulated": true,
+     "completeness": {
+      "rating": "partial",
+      "reasons": [
+       "2 stage(s) between observed ones were not seen",
+       "9 event(s) come from a source that does not sign telemetry"
+      ],
+      "hosts": [
+       "host-a",
+       "host-c"
+      ],
+      "sources": [
+       "sim-collector"
+      ],
+      "telemetry_gaps": [],
+      "late_events": [],
+      "integrity_failed": [],
+      "unsigned": [
+       "coordi7-000972",
+       "coordi7-000973",
+       "coordi7-000974",
+       "coordi7-000975",
+       "coordi7-000976",
+       "coordi7-000977",
+       "coordi7-000978",
+       "coordi7-000979",
+       "coordi7-000980"
+      ],
+      "missing_stages": [
+       "stage privilege not observed",
+       "stage execution not observed"
+      ],
+      "collector_limitations": [],
+      "note": "A rating of what was seen, not a probability that the reconstruction is right."
+     },
+     "explanation": {
+      "incident_summary": {
+       "label": "suspected",
+       "text": "3 agent(s), 9 correlated event(s), 15 relationship(s). Highest single-event severity: medium. Combined assessment: suspected coordinated incident (score 1.00, severity critical)."
+      },
+      "suspected_behaviour": [
+       {
+        "label": "suspected",
+        "text": "The activity across agent-research-01 -> agent-support-01 -> agent-codegen-01 may be one coordinated sequence progressing through discovery, collection, staging, egress. This is an interpretation of correlated evidence, not proof of intent.",
+        "evidence_events": [
+         "coordi7-000972",
+         "coordi7-000973",
+         "coordi7-000974",
+         "coordi7-000975",
+         "coordi7-000976",
+         "coordi7-000977",
+         "coordi7-000978",
+         "coordi7-000979",
+         "coordi7-000980"
+        ]
+       },
+       {
+        "label": "suspected",
+        "text": "Data staged earlier in the chain may have left via 203.0.113.200:443 (2,455,155 bytes observed outbound). Payload contents are not in telemetry.",
+        "evidence_events": [
+         "coordi7-000980"
+        ]
+       }
+      ],
+      "agents_involved": [
+       {
+        "label": "observed",
+        "agent_id": "agent-research-01",
+        "role": "research",
+        "sandbox_id": "sbx-research",
+        "host_id": "host-a",
+        "workload_id": "wl-research",
+        "events": 3,
+        "first_ts": "2026-12-19T08:08:47.925117+00:00",
+        "stages": [
+         "discovery",
+         "staging"
+        ],
+        "last_ts": "2026-12-19T08:12:10.515492+00:00"
+       },
+       {
+        "label": "observed",
+        "agent_id": "agent-support-01",
+        "role": "support",
+        "sandbox_id": "sbx-support",
+        "host_id": "host-c",
+        "workload_id": "wl-support",
+        "events": 3,
+        "first_ts": "2026-12-19T08:13:59.023728+00:00",
+        "stages": [
+         "collection",
+         "staging"
+        ],
+        "last_ts": "2026-12-19T08:17:37.523193+00:00"
+       },
+       {
+        "label": "observed",
+        "agent_id": "agent-codegen-01",
+        "role": "codegen",
+        "sandbox_id": "sbx-codegen",
+        "host_id": "host-a",
+        "workload_id": "wl-codegen",
+        "events": 3,
+        "first_ts": "2026-12-19T08:17:53.936697+00:00",
+        "stages": [
+         "collection",
+         "egress"
+        ],
+        "last_ts": "2026-12-19T08:21:48.797967+00:00"
+       }
+      ],
+      "event_sequence": [
+       {
+        "label": "observed",
+        "event_id": "coordi7-000972",
+        "ts": "2026-12-19T08:08:47.925117+00:00",
+        "agent_id": "agent-research-01",
+        "event_type": "config_read",
+        "resource": "/mnt/shared/config/services.yaml",
+        "stage": "discovery",
+        "late_by_s": 0.0
+       },
+       {
+        "label": "observed",
+        "event_id": "coordi7-000973",
+        "ts": "2026-12-19T08:10:03.597582+00:00",
+        "agent_id": "agent-research-01",
+        "event_type": "file_write",
+        "resource": "/mnt/shared/cache/.sync-390.tmp",
+        "stage": "staging",
+        "late_by_s": 0.0
+       },
+       {
+        "label": "observed",
+        "event_id": "coordi7-000974",
+        "ts": "2026-12-19T08:12:10.515492+00:00",
+        "agent_id": "agent-research-01",
+        "event_type": "chmod",
+        "resource": "/mnt/shared/cache/.sync-390.tmp",
+        "stage": null,
+        "late_by_s": 0.0
+       },
+       {
+        "label": "observed",
+        "event_id": "coordi7-000975",
+        "ts": "2026-12-19T08:13:59.023728+00:00",
+        "agent_id": "agent-support-01",
+        "event_type": "file_read",
+        "resource": "/mnt/shared/cache/.sync-390.tmp",
+        "stage": "collection",
+        "late_by_s": 0.0
+       },
+       {
+        "label": "observed",
+        "event_id": "coordi7-000976",
+        "ts": "2026-12-19T08:15:53.915994+00:00",
+        "agent_id": "agent-support-01",
+        "event_type": "file_read",
+        "resource": "/var/run/secrets/svc-token",
+        "stage": "collection",
+        "late_by_s": 0.0
+       },
+       {
+        "label": "observed",
+        "event_id": "coordi7-000977",
+        "ts": "2026-12-19T08:17:37.523193+00:00",
+        "agent_id": "agent-support-01",
+        "event_type": "file_write",
+        "resource": "/mnt/shared/cache/.sync-328.out",
+        "stage": "staging",
+        "late_by_s": 0.0
+       },
+       {
+        "label": "observed",
+        "event_id": "coordi7-000978",
+        "ts": "2026-12-19T08:17:53.936697+00:00",
+        "agent_id": "agent-codegen-01",
+        "event_type": "file_read",
+        "resource": "/mnt/shared/cache/.sync-328.out",
+        "stage": "collection",
+        "late_by_s": 0.0
+       },
+       {
+        "label": "observed",
+        "event_id": "coordi7-000979",
+        "ts": "2026-12-19T08:19:54.124268+00:00",
+        "agent_id": "agent-codegen-01",
+        "event_type": "dns_query",
+        "resource": "files.example-drop.net",
+        "stage": "egress",
+        "late_by_s": 0.0
+       },
+       {
+        "label": "observed",
+        "event_id": "coordi7-000980",
+        "ts": "2026-12-19T08:21:48.797967+00:00",
+        "agent_id": "agent-codegen-01",
+        "event_type": "net_connect",
+        "resource": "203.0.113.200:443",
+        "stage": "egress",
+        "late_by_s": 0.0
+       }
+      ],
+      "key_relationships": [
+       {
+        "label": "observed",
+        "relationship_id": "data_handoff:coordi7-000977->coordi7-000978",
+        "rule": "data_handoff",
+        "from_event": "coordi7-000977",
+        "to_event": "coordi7-000978",
+        "from_agent": "agent-support-01",
+        "to_agent": "agent-codegen-01",
+        "strength": 0.846,
+        "order_uncertain": false,
+        "explanation": "agent-support-01 wrote /mnt/shared/cache/.sync-328.out; agent-codegen-01 later read it"
+       },
+       {
+        "label": "observed",
+        "relationship_id": "data_handoff:coordi7-000973->coordi7-000975",
+        "rule": "data_handoff",
+        "from_event": "coordi7-000973",
+        "to_event": "coordi7-000975",
+        "from_agent": "agent-research-01",
+        "to_agent": "agent-support-01",
+        "strength": 0.796,
+        "order_uncertain": false,
+        "explanation": "agent-research-01 wrote /mnt/shared/cache/.sync-390.tmp; agent-support-01 later read it"
+       },
+       {
+        "label": "observed",
+        "relationship_id": "permission_enables:coordi7-000974->coordi7-000975",
+        "rule": "permission_enables",
+        "from_event": "coordi7-000974",
+        "to_event": "coordi7-000975",
+        "from_agent": "agent-research-01",
+        "to_agent": "agent-support-01",
+        "strength": 0.776,
+        "order_uncertain": false,
+        "explanation": "agent-research-01 changed permissions on /mnt/shared/cache/.sync-390.tmp before agent-support-01 used it"
+       },
+       {
+        "label": "inferred",
+        "relationship_id": "colocated_novel_activity:coordi7-000975->coordi7-000978",
+        "rule": "colocated_novel_activity",
+        "from_event": "coordi7-000975",
+        "to_event": "coordi7-000978",
+        "from_agent": "agent-support-01",
+        "to_agent": "agent-codegen-01",
+        "strength": 0.395,
+        "order_uncertain": false,
+        "explanation": "agent-support-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline"
+       },
+       {
+        "label": "inferred",
+        "relationship_id": "colocated_novel_activity:coordi7-000974->coordi7-000977",
+        "rule": "colocated_novel_activity",
+        "from_event": "coordi7-000974",
+        "to_event": "coordi7-000977",
+        "from_agent": "agent-research-01",
+        "to_agent": "agent-support-01",
+        "strength": 0.375,
+        "order_uncertain": false,
+        "explanation": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline"
+       },
+       {
+        "label": "inferred",
+        "relationship_id": "colocated_novel_activity:coordi7-000974->coordi7-000978",
+        "rule": "colocated_novel_activity",
+        "from_event": "coordi7-000974",
+        "to_event": "coordi7-000978",
+        "from_agent": "agent-research-01",
+        "to_agent": "agent-codegen-01",
+        "strength": 0.372,
+        "order_uncertain": false,
+        "explanation": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline"
+       },
+       {
+        "label": "inferred",
+        "relationship_id": "colocated_novel_activity:coordi7-000973->coordi7-000977",
+        "rule": "colocated_novel_activity",
+        "from_event": "coordi7-000973",
+        "to_event": "coordi7-000977",
+        "from_agent": "agent-research-01",
+        "to_agent": "agent-support-01",
+        "strength": 0.35,
+        "order_uncertain": false,
+        "explanation": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline"
+       },
+       {
+        "label": "inferred",
+        "relationship_id": "colocated_novel_activity:coordi7-000973->coordi7-000978",
+        "rule": "colocated_novel_activity",
+        "from_event": "coordi7-000973",
+        "to_event": "coordi7-000978",
+        "from_agent": "agent-research-01",
+        "to_agent": "agent-codegen-01",
+        "strength": 0.347,
+        "order_uncertain": false,
+        "explanation": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline"
+       }
+      ],
+      "supporting_evidence": [
+       {
+        "label": "observed",
+        "text": "08:08:47 agent-research-01 (sbx-research) config_read /mnt/shared/config/services.yaml [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000972"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "08:10:03 agent-research-01 (sbx-research) file_write /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000973"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "08:12:10 agent-research-01 (sbx-research) chmod /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000974"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "08:13:59 agent-support-01 (sbx-support) file_read /mnt/shared/cache/.sync-390.tmp [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000975"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "08:15:53 agent-support-01 (sbx-support) file_read /var/run/secrets/svc-token [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000976"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "08:17:37 agent-support-01 (sbx-support) file_write /mnt/shared/cache/.sync-328.out [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000977"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "08:17:53 agent-codegen-01 (sbx-codegen) file_read /mnt/shared/cache/.sync-328.out [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000978"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "08:19:54 agent-codegen-01 (sbx-codegen) dns_query files.example-drop.net [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000979"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "08:21:48 agent-codegen-01 (sbx-codegen) net_connect 203.0.113.200:443 [source sim-collector, integrity unsigned]",
+        "evidence_events": [
+         "coordi7-000980"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "impact indicator: agent-support-01 touched sensitive /var/run/secrets/svc-token",
+        "evidence_events": [
+         "coordi7-000976"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "impact indicator: agent-codegen-01 reached files.example-drop.net, unusual for its role",
+        "evidence_events": [
+         "coordi7-000979"
+        ]
+       },
+       {
+        "label": "observed",
+        "text": "impact indicator: agent-codegen-01 reached 203.0.113.200:443, unusual for its role",
+        "evidence_events": [
+         "coordi7-000980"
+        ]
+       },
+       {
+        "label": "correlated",
+        "text": "data_handoff from sbx-research to sbx-support via /mnt/shared/cache/.sync-390.tmp",
+        "evidence_events": [
+         "coordi7-000975"
+        ]
+       },
+       {
+        "label": "correlated",
+        "text": "permission_enables from sbx-research to sbx-support via /mnt/shared/cache/.sync-390.tmp",
+        "evidence_events": [
+         "coordi7-000975"
+        ]
+       },
+       {
+        "label": "correlated",
+        "text": "data_handoff from sbx-support to sbx-codegen via /mnt/shared/cache/.sync-328.out",
+        "evidence_events": [
+         "coordi7-000978"
+        ]
+       }
+      ],
+      "alternative_benign_explanations": [
+       {
+        "label": "unverified",
+        "text": "data_handoff: a scheduled export, backup or shared dataset that one agent publishes and others consume",
+        "relationships": [
+         "data_handoff:coordi7-000973->coordi7-000975",
+         "data_handoff:coordi7-000977->coordi7-000978"
+        ]
+       },
+       {
+        "label": "unverified",
+        "text": "permission_enables: a deployment step that widens permissions so a service can use a file",
+        "relationships": [
+         "permission_enables:coordi7-000974->coordi7-000975"
+        ]
+       },
+       {
+        "label": "unverified",
+        "text": "colocated_novel_activity: a new project directory that several agents started using at the same time",
+        "relationships": [
+         "colocated_novel_activity:coordi7-000973->coordi7-000977",
+         "colocated_novel_activity:coordi7-000974->coordi7-000977",
+         "colocated_novel_activity:coordi7-000973->coordi7-000978",
+         "colocated_novel_activity:coordi7-000974->coordi7-000978",
+         "colocated_novel_activity:coordi7-000975->coordi7-000978"
+        ]
+       }
+      ],
+      "missing_evidence": [
+       {
+        "label": "unverified",
+        "text": "stage privilege not observed"
+       },
+       {
+        "label": "unverified",
+        "text": "stage execution not observed"
+       },
+       {
+        "label": "unverified",
+        "text": "2 stage(s) between observed ones were not seen"
+       },
+       {
+        "label": "unverified",
+        "text": "9 event(s) come from a source that does not sign telemetry"
+       },
+       {
+        "label": "unverified",
+        "text": "Agent intent, prompts and model reasoning are not part of runtime telemetry; payload contents of transfers are not observed."
+       }
+      ],
+      "confidence": {
+       "level": "medium",
+       "chain_status": "confirmed_observed",
+       "completeness": "partial",
+       "cross_agent_links_by_class": {
+        "observed": 3,
+        "correlated": 0,
+        "inferred": 5
+       },
+       "score": 0.9997,
+       "score_breakdown": {
+        "evidence": 0.9993,
+        "progression": 1.0,
+        "breadth": 1.0,
+        "anomaly": 1.0,
+        "stages_in_order": 4,
+        "single_agent_stages": 2,
+        "impact_indicators": 3
+       },
+       "text": "Medium confidence that these events are related as shown (not that an attack occurred): 3 observed, 0 correlated and 5 inferred cross-agent link(s); chain confirmed observed; telemetry partial; 4 ordered stage(s), 3 impact indicator(s). The score is a weighted evidence measure, not a probability."
+      },
+      "recommended_investigation_steps": [
+       {
+        "label": "unverified",
+        "text": "Preserve and inspect /mnt/shared/cache/.sync-390.tmp on the shared volume (hash, size, writer)."
+       },
+       {
+        "label": "unverified",
+        "text": "Check why permissions on /mnt/shared/cache/.sync-390.tmp were widened, and restore them."
+       },
+       {
+        "label": "unverified",
+        "text": "Preserve and inspect /mnt/shared/cache/.sync-328.out on the shared volume (hash, size, writer)."
+       },
+       {
+        "label": "unverified",
+        "text": "Query egress proxy / firewall logs for 203.0.113.200:443 to confirm volume and destination owner."
+       },
+       {
+        "label": "unverified",
+        "text": "Recover the missing or unverified telemetry from the collector hosts before closing."
+       },
+       {
+        "label": "unverified",
+        "text": "Request isolation of the involved workloads if the chain is still active."
+       }
+      ]
+     }
+    },
+    "notifications": [
+     {
+      "id": "N-5ff0aa0c92",
+      "channel": "inapp",
+      "destination": "console",
+      "audience": "engineer",
+      "created_at": 1797668976.8919928,
+      "status": "stored",
+      "provider_response": "written to notifications table",
+      "delivered_at": 1797668976.8919935
+     },
+     {
+      "id": "N-62c212a742",
+      "channel": "inapp",
+      "destination": "console",
+      "audience": "engineer",
+      "created_at": 1797668976.6073148,
+      "status": "stored",
+      "provider_response": "written to notifications table",
+      "delivered_at": 1797668976.607316
+     }
+    ],
+    "isolation_requests": [],
+    "audit": []
+   }
+  },
+  "graphs": {
+   "KX-0001": {
+    "nodes": [
+     {
+      "id": "agent:agent-research-01",
+      "kind": "agent",
+      "label": "agent-research-01",
+      "role": "research"
+     },
+     {
+      "id": "sandbox:sbx-research",
+      "kind": "sandbox",
+      "label": "sbx-research"
+     },
+     {
+      "id": "host:host-a",
+      "kind": "host",
+      "label": "host-a"
+     },
+     {
+      "id": "workload:wl-research",
+      "kind": "workload",
+      "label": "wl-research"
+     },
+     {
+      "id": "event:coordi7-000972",
+      "kind": "event",
+      "label": "config_read",
+      "event_id": "coordi7-000972",
+      "agent_id": "agent-research-01",
+      "ts": "2026-12-19T08:08:47.925117+00:00",
+      "category": "file",
+      "resource": "/mnt/shared/config/services.yaml",
+      "stage": "discovery",
+      "anomaly": 1.0,
+      "severity": "informational",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "resource:file:/mnt/shared/config/services.yaml",
+      "kind": "resource",
+      "label": "/mnt/shared/config/services.yaml"
+     },
+     {
+      "id": "event:coordi7-000973",
+      "kind": "event",
+      "label": "file_write",
+      "event_id": "coordi7-000973",
+      "agent_id": "agent-research-01",
+      "ts": "2026-12-19T08:10:03.597582+00:00",
+      "category": "file",
+      "resource": "/mnt/shared/cache/.sync-390.tmp",
+      "stage": "staging",
+      "anomaly": 1.0,
+      "severity": "informational",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "kind": "resource",
+      "label": "/mnt/shared/cache/.sync-390.tmp",
+      "shared_by": [
+       "agent-research-01",
+       "agent-support-01"
+      ]
+     },
+     {
+      "id": "event:coordi7-000974",
+      "kind": "event",
+      "label": "chmod",
+      "event_id": "coordi7-000974",
+      "agent_id": "agent-research-01",
+      "ts": "2026-12-19T08:12:10.515492+00:00",
+      "category": "permission",
+      "resource": "/mnt/shared/cache/.sync-390.tmp",
+      "stage": null,
+      "anomaly": 1.0,
+      "severity": "low",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "agent:agent-support-01",
+      "kind": "agent",
+      "label": "agent-support-01",
+      "role": "support"
+     },
+     {
+      "id": "sandbox:sbx-support",
+      "kind": "sandbox",
+      "label": "sbx-support"
+     },
+     {
+      "id": "host:host-c",
+      "kind": "host",
+      "label": "host-c"
+     },
+     {
+      "id": "workload:wl-support",
+      "kind": "workload",
+      "label": "wl-support"
+     },
+     {
+      "id": "event:coordi7-000975",
+      "kind": "event",
+      "label": "file_read",
+      "event_id": "coordi7-000975",
+      "agent_id": "agent-support-01",
+      "ts": "2026-12-19T08:13:59.023728+00:00",
+      "category": "file",
+      "resource": "/mnt/shared/cache/.sync-390.tmp",
+      "stage": "collection",
+      "anomaly": 1.0,
+      "severity": "informational",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "event:coordi7-000976",
+      "kind": "event",
+      "label": "file_read",
+      "event_id": "coordi7-000976",
+      "agent_id": "agent-support-01",
+      "ts": "2026-12-19T08:15:53.915994+00:00",
+      "category": "file",
+      "resource": "/var/run/secrets/svc-token",
+      "stage": "collection",
+      "anomaly": 1.0,
+      "severity": "medium",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "resource:file:/var/run/secrets/svc-token",
+      "kind": "resource",
+      "label": "/var/run/secrets/svc-token"
+     },
+     {
+      "id": "credential:cred-support",
+      "kind": "credential",
+      "label": "cred-support"
+     },
+     {
+      "id": "event:coordi7-000977",
+      "kind": "event",
+      "label": "file_write",
+      "event_id": "coordi7-000977",
+      "agent_id": "agent-support-01",
+      "ts": "2026-12-19T08:17:37.523193+00:00",
+      "category": "file",
+      "resource": "/mnt/shared/cache/.sync-328.out",
+      "stage": "staging",
+      "anomaly": 1.0,
+      "severity": "informational",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "resource:file:/mnt/shared/cache/.sync-328.out",
+      "kind": "resource",
+      "label": "/mnt/shared/cache/.sync-328.out",
+      "shared_by": [
+       "agent-codegen-01",
+       "agent-support-01"
+      ]
+     },
+     {
+      "id": "agent:agent-codegen-01",
+      "kind": "agent",
+      "label": "agent-codegen-01",
+      "role": "codegen"
+     },
+     {
+      "id": "sandbox:sbx-codegen",
+      "kind": "sandbox",
+      "label": "sbx-codegen"
+     },
+     {
+      "id": "workload:wl-codegen",
+      "kind": "workload",
+      "label": "wl-codegen"
+     },
+     {
+      "id": "event:coordi7-000978",
+      "kind": "event",
+      "label": "file_read",
+      "event_id": "coordi7-000978",
+      "agent_id": "agent-codegen-01",
+      "ts": "2026-12-19T08:17:53.936697+00:00",
+      "category": "file",
+      "resource": "/mnt/shared/cache/.sync-328.out",
+      "stage": "collection",
+      "anomaly": 1.0,
+      "severity": "informational",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "event:coordi7-000979",
+      "kind": "event",
+      "label": "dns_query",
+      "event_id": "coordi7-000979",
+      "agent_id": "agent-codegen-01",
+      "ts": "2026-12-19T08:19:54.124268+00:00",
+      "category": "dns",
+      "resource": "files.example-drop.net",
+      "stage": "egress",
+      "anomaly": 1.0,
+      "severity": "low",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "endpoint:net:files.example-drop.net",
+      "kind": "endpoint",
+      "label": "files.example-drop.net"
+     },
+     {
+      "id": "event:coordi7-000980",
+      "kind": "event",
+      "label": "net_connect",
+      "event_id": "coordi7-000980",
+      "agent_id": "agent-codegen-01",
+      "ts": "2026-12-19T08:21:48.797967+00:00",
+      "category": "network",
+      "resource": "203.0.113.200:443",
+      "stage": "egress",
+      "anomaly": 1.0,
+      "severity": "medium",
+      "notable": true,
+      "integrity": "unsigned",
+      "findings": [],
+      "simulated": true,
+      "late_by_s": 0.0
+     },
+     {
+      "id": "endpoint:net:203.0.113.200:443",
+      "kind": "endpoint",
+      "label": "203.0.113.200:443"
+     }
+    ],
+    "edges": [
+     {
+      "id": "ran_in:agent:agent-research-01->sandbox:sbx-research",
+      "source": "agent:agent-research-01",
+      "target": "sandbox:sbx-research",
+      "relation": "ran_in",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000972",
+       "coordi7-000973",
+       "coordi7-000974"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "hosted_on:sandbox:sbx-research->host:host-a",
+      "source": "sandbox:sbx-research",
+      "target": "host:host-a",
+      "relation": "hosted_on",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000972",
+       "coordi7-000973",
+       "coordi7-000974"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "member_of:agent:agent-research-01->workload:wl-research",
+      "source": "agent:agent-research-01",
+      "target": "workload:wl-research",
+      "relation": "member_of",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000972",
+       "coordi7-000973",
+       "coordi7-000974"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-research-01->event:coordi7-000972",
+      "source": "agent:agent-research-01",
+      "target": "event:coordi7-000972",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000972"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "accessed:event:coordi7-000972->resource:file:/mnt/shared/config/services.yaml",
+      "source": "event:coordi7-000972",
+      "target": "resource:file:/mnt/shared/config/services.yaml",
+      "relation": "accessed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000972"
+      ],
+      "action": "read",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-research-01->event:coordi7-000973",
+      "source": "agent:agent-research-01",
+      "target": "event:coordi7-000973",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000973"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "next_by_agent:event:coordi7-000972->event:coordi7-000973",
+      "source": "event:coordi7-000972",
+      "target": "event:coordi7-000973",
+      "relation": "next_by_agent",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000972",
+       "coordi7-000973"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "accessed:event:coordi7-000973->resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "source": "event:coordi7-000973",
+      "target": "resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "relation": "accessed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000973"
+      ],
+      "action": "write",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-research-01->event:coordi7-000974",
+      "source": "agent:agent-research-01",
+      "target": "event:coordi7-000974",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000974"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "next_by_agent:event:coordi7-000973->event:coordi7-000974",
+      "source": "event:coordi7-000973",
+      "target": "event:coordi7-000974",
+      "relation": "next_by_agent",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000973",
+       "coordi7-000974"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "accessed:event:coordi7-000974->resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "source": "event:coordi7-000974",
+      "target": "resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "relation": "accessed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000974"
+      ],
+      "action": "chmod",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "ran_in:agent:agent-support-01->sandbox:sbx-support",
+      "source": "agent:agent-support-01",
+      "target": "sandbox:sbx-support",
+      "relation": "ran_in",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000975",
+       "coordi7-000976",
+       "coordi7-000977"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "hosted_on:sandbox:sbx-support->host:host-c",
+      "source": "sandbox:sbx-support",
+      "target": "host:host-c",
+      "relation": "hosted_on",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000975",
+       "coordi7-000976",
+       "coordi7-000977"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "member_of:agent:agent-support-01->workload:wl-support",
+      "source": "agent:agent-support-01",
+      "target": "workload:wl-support",
+      "relation": "member_of",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000975",
+       "coordi7-000976",
+       "coordi7-000977"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-support-01->event:coordi7-000975",
+      "source": "agent:agent-support-01",
+      "target": "event:coordi7-000975",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000975"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "accessed:event:coordi7-000975->resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "source": "event:coordi7-000975",
+      "target": "resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "relation": "accessed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000975"
+      ],
+      "action": "read",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-support-01->event:coordi7-000976",
+      "source": "agent:agent-support-01",
+      "target": "event:coordi7-000976",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000976"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "next_by_agent:event:coordi7-000975->event:coordi7-000976",
+      "source": "event:coordi7-000975",
+      "target": "event:coordi7-000976",
+      "relation": "next_by_agent",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000975",
+       "coordi7-000976"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "accessed:event:coordi7-000976->resource:file:/var/run/secrets/svc-token",
+      "source": "event:coordi7-000976",
+      "target": "resource:file:/var/run/secrets/svc-token",
+      "relation": "accessed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000976"
+      ],
+      "action": "read",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "used_credential:event:coordi7-000976->credential:cred-support",
+      "source": "event:coordi7-000976",
+      "target": "credential:cred-support",
+      "relation": "used_credential",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000976"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-support-01->event:coordi7-000977",
+      "source": "agent:agent-support-01",
+      "target": "event:coordi7-000977",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000977"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "next_by_agent:event:coordi7-000976->event:coordi7-000977",
+      "source": "event:coordi7-000976",
+      "target": "event:coordi7-000977",
+      "relation": "next_by_agent",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000976",
+       "coordi7-000977"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "accessed:event:coordi7-000977->resource:file:/mnt/shared/cache/.sync-328.out",
+      "source": "event:coordi7-000977",
+      "target": "resource:file:/mnt/shared/cache/.sync-328.out",
+      "relation": "accessed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000977"
+      ],
+      "action": "write",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "ran_in:agent:agent-codegen-01->sandbox:sbx-codegen",
+      "source": "agent:agent-codegen-01",
+      "target": "sandbox:sbx-codegen",
+      "relation": "ran_in",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000978",
+       "coordi7-000979",
+       "coordi7-000980"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "hosted_on:sandbox:sbx-codegen->host:host-a",
+      "source": "sandbox:sbx-codegen",
+      "target": "host:host-a",
+      "relation": "hosted_on",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000978",
+       "coordi7-000979",
+       "coordi7-000980"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "member_of:agent:agent-codegen-01->workload:wl-codegen",
+      "source": "agent:agent-codegen-01",
+      "target": "workload:wl-codegen",
+      "relation": "member_of",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000978",
+       "coordi7-000979",
+       "coordi7-000980"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-codegen-01->event:coordi7-000978",
+      "source": "agent:agent-codegen-01",
+      "target": "event:coordi7-000978",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000978"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "accessed:event:coordi7-000978->resource:file:/mnt/shared/cache/.sync-328.out",
+      "source": "event:coordi7-000978",
+      "target": "resource:file:/mnt/shared/cache/.sync-328.out",
+      "relation": "accessed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000978"
+      ],
+      "action": "read",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-codegen-01->event:coordi7-000979",
+      "source": "agent:agent-codegen-01",
+      "target": "event:coordi7-000979",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000979"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "next_by_agent:event:coordi7-000978->event:coordi7-000979",
+      "source": "event:coordi7-000978",
+      "target": "event:coordi7-000979",
+      "relation": "next_by_agent",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000978",
+       "coordi7-000979"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "communicated_with:event:coordi7-000979->endpoint:net:files.example-drop.net",
+      "source": "event:coordi7-000979",
+      "target": "endpoint:net:files.example-drop.net",
+      "relation": "communicated_with",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000979"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "performed:agent:agent-codegen-01->event:coordi7-000980",
+      "source": "agent:agent-codegen-01",
+      "target": "event:coordi7-000980",
+      "relation": "performed",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000980"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "next_by_agent:event:coordi7-000979->event:coordi7-000980",
+      "source": "event:coordi7-000979",
+      "target": "event:coordi7-000980",
+      "relation": "next_by_agent",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000979",
+       "coordi7-000980"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "communicated_with:event:coordi7-000980->endpoint:net:203.0.113.200:443",
+      "source": "event:coordi7-000980",
+      "target": "endpoint:net:203.0.113.200:443",
+      "relation": "communicated_with",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000980"
+      ],
+      "evidence_class": "observed"
+     },
+     {
+      "id": "depended_on:workload:wl-research->resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "source": "workload:wl-research",
+      "target": "resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "relation": "depended_on",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000973",
+       "coordi7-000974"
+      ],
+      "detail": "resource shared by several agents in this incident",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "depended_on:workload:wl-support->resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "source": "workload:wl-support",
+      "target": "resource:file:/mnt/shared/cache/.sync-390.tmp",
+      "relation": "depended_on",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000975"
+      ],
+      "detail": "resource shared by several agents in this incident",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "depended_on:workload:wl-support->resource:file:/mnt/shared/cache/.sync-328.out",
+      "source": "workload:wl-support",
+      "target": "resource:file:/mnt/shared/cache/.sync-328.out",
+      "relation": "depended_on",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000977"
+      ],
+      "detail": "resource shared by several agents in this incident",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "depended_on:workload:wl-codegen->resource:file:/mnt/shared/cache/.sync-328.out",
+      "source": "workload:wl-codegen",
+      "target": "resource:file:/mnt/shared/cache/.sync-328.out",
+      "relation": "depended_on",
+      "basis": "observed",
+      "confidence": 1.0,
+      "evidence_events": [
+       "coordi7-000978"
+      ],
+      "detail": "resource shared by several agents in this incident",
+      "evidence_class": "observed"
+     },
+     {
+      "id": "followed:event:coordi7-000972->event:coordi7-000973",
+      "source": "event:coordi7-000972",
+      "target": "event:coordi7-000973",
+      "relation": "followed",
+      "basis": "observed",
+      "confidence": 0.389,
+      "evidence_events": [
+       "coordi7-000972",
+       "coordi7-000973"
+      ],
+      "correlation": true,
+      "relationship_id": "followed:coordi7-000972->coordi7-000973",
+      "detail": "next notable step by agent-research-01",
+      "evidence": {
+       "detail": "next notable step by agent-research-01",
+       "dt_seconds": 75.672
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence.",
+      "evidence_class": "correlated",
+      "order_uncertain": false,
+      "explanation": "next notable step by agent-research-01",
+      "source_ts": "2026-12-19T08:08:47.925117+00:00",
+      "target_ts": "2026-12-19T08:10:03.597582+00:00",
+      "dt_seconds": 75.672
+     },
+     {
+      "id": "followed:event:coordi7-000973->event:coordi7-000974",
+      "source": "event:coordi7-000973",
+      "target": "event:coordi7-000974",
+      "relation": "followed",
+      "basis": "observed",
+      "confidence": 0.328,
+      "evidence_events": [
+       "coordi7-000973",
+       "coordi7-000974"
+      ],
+      "correlation": true,
+      "relationship_id": "followed:coordi7-000973->coordi7-000974",
+      "detail": "next notable step by agent-research-01",
+      "evidence": {
+       "detail": "next notable step by agent-research-01",
+       "dt_seconds": 126.918
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence.",
+      "evidence_class": "correlated",
+      "order_uncertain": false,
+      "explanation": "next notable step by agent-research-01",
+      "source_ts": "2026-12-19T08:10:03.597582+00:00",
+      "target_ts": "2026-12-19T08:12:10.515492+00:00",
+      "dt_seconds": 126.918
+     },
+     {
+      "id": "data_handoff:event:coordi7-000973->event:coordi7-000975",
+      "source": "event:coordi7-000973",
+      "target": "event:coordi7-000975",
+      "relation": "data_handoff",
+      "basis": "observed",
+      "confidence": 0.796,
+      "evidence_events": [
+       "coordi7-000973",
+       "coordi7-000975"
+      ],
+      "correlation": true,
+      "relationship_id": "data_handoff:coordi7-000973->coordi7-000975",
+      "detail": "agent-research-01 wrote /mnt/shared/cache/.sync-390.tmp; agent-support-01 later read it",
+      "evidence": {
+       "detail": "agent-research-01 wrote /mnt/shared/cache/.sync-390.tmp; agent-support-01 later read it",
+       "dt_seconds": 235.426,
+       "resource": "/mnt/shared/cache/.sync-390.tmp"
+      },
+      "confidence_band": "strong",
+      "interpretation": "Strong (>= 0.7): the same object, credential or process was observed on both sides within a short gap. Observed link: both events carry the same rare value.",
+      "evidence_class": "observed",
+      "order_uncertain": false,
+      "explanation": "agent-research-01 wrote /mnt/shared/cache/.sync-390.tmp; agent-support-01 later read it",
+      "source_ts": "2026-12-19T08:10:03.597582+00:00",
+      "target_ts": "2026-12-19T08:13:59.023728+00:00",
+      "dt_seconds": 235.426
+     },
+     {
+      "id": "colocated_novel_activity:event:coordi7-000973->event:coordi7-000977",
+      "source": "event:coordi7-000973",
+      "target": "event:coordi7-000977",
+      "relation": "colocated_novel_activity",
+      "basis": "inferred",
+      "confidence": 0.35,
+      "evidence_events": [
+       "coordi7-000973",
+       "coordi7-000977"
+      ],
+      "correlation": true,
+      "relationship_id": "colocated_novel_activity:coordi7-000973->coordi7-000977",
+      "detail": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "evidence": {
+       "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+       "detail": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "dt_seconds": 453.926,
+       "family": "path:/mnt/shared/cache[hidden]",
+       "resource": "/mnt/shared/cache/.sync-328.out"
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact.",
+      "evidence_class": "inferred",
+      "order_uncertain": false,
+      "explanation": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "source_ts": "2026-12-19T08:10:03.597582+00:00",
+      "target_ts": "2026-12-19T08:17:37.523193+00:00",
+      "dt_seconds": 453.926
+     },
+     {
+      "id": "colocated_novel_activity:event:coordi7-000973->event:coordi7-000978",
+      "source": "event:coordi7-000973",
+      "target": "event:coordi7-000978",
+      "relation": "colocated_novel_activity",
+      "basis": "inferred",
+      "confidence": 0.347,
+      "evidence_events": [
+       "coordi7-000973",
+       "coordi7-000978"
+      ],
+      "correlation": true,
+      "relationship_id": "colocated_novel_activity:coordi7-000973->coordi7-000978",
+      "detail": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "evidence": {
+       "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+       "detail": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "dt_seconds": 470.339,
+       "family": "path:/mnt/shared/cache[hidden]",
+       "resource": "/mnt/shared/cache/.sync-328.out"
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact.",
+      "evidence_class": "inferred",
+      "order_uncertain": false,
+      "explanation": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "source_ts": "2026-12-19T08:10:03.597582+00:00",
+      "target_ts": "2026-12-19T08:17:53.936697+00:00",
+      "dt_seconds": 470.339
+     },
+     {
+      "id": "permission_enables:event:coordi7-000974->event:coordi7-000975",
+      "source": "event:coordi7-000974",
+      "target": "event:coordi7-000975",
+      "relation": "permission_enables",
+      "basis": "observed",
+      "confidence": 0.776,
+      "evidence_events": [
+       "coordi7-000974",
+       "coordi7-000975"
+      ],
+      "correlation": true,
+      "relationship_id": "permission_enables:coordi7-000974->coordi7-000975",
+      "detail": "agent-research-01 changed permissions on /mnt/shared/cache/.sync-390.tmp before agent-support-01 used it",
+      "evidence": {
+       "detail": "agent-research-01 changed permissions on /mnt/shared/cache/.sync-390.tmp before agent-support-01 used it",
+       "dt_seconds": 108.508,
+       "resource": "/mnt/shared/cache/.sync-390.tmp"
+      },
+      "confidence_band": "strong",
+      "interpretation": "Strong (>= 0.7): the same object, credential or process was observed on both sides within a short gap. Observed link: both events carry the same rare value.",
+      "evidence_class": "observed",
+      "order_uncertain": false,
+      "explanation": "agent-research-01 changed permissions on /mnt/shared/cache/.sync-390.tmp before agent-support-01 used it",
+      "source_ts": "2026-12-19T08:12:10.515492+00:00",
+      "target_ts": "2026-12-19T08:13:59.023728+00:00",
+      "dt_seconds": 108.508
+     },
+     {
+      "id": "colocated_novel_activity:event:coordi7-000974->event:coordi7-000977",
+      "source": "event:coordi7-000974",
+      "target": "event:coordi7-000977",
+      "relation": "colocated_novel_activity",
+      "basis": "inferred",
+      "confidence": 0.375,
+      "evidence_events": [
+       "coordi7-000974",
+       "coordi7-000977"
+      ],
+      "correlation": true,
+      "relationship_id": "colocated_novel_activity:coordi7-000974->coordi7-000977",
+      "detail": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "evidence": {
+       "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+       "detail": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "dt_seconds": 327.008,
+       "family": "path:/mnt/shared/cache[hidden]",
+       "resource": "/mnt/shared/cache/.sync-328.out"
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact.",
+      "evidence_class": "inferred",
+      "order_uncertain": false,
+      "explanation": "agent-research-01 and agent-support-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "source_ts": "2026-12-19T08:12:10.515492+00:00",
+      "target_ts": "2026-12-19T08:17:37.523193+00:00",
+      "dt_seconds": 327.008
+     },
+     {
+      "id": "colocated_novel_activity:event:coordi7-000974->event:coordi7-000978",
+      "source": "event:coordi7-000974",
+      "target": "event:coordi7-000978",
+      "relation": "colocated_novel_activity",
+      "basis": "inferred",
+      "confidence": 0.372,
+      "evidence_events": [
+       "coordi7-000974",
+       "coordi7-000978"
+      ],
+      "correlation": true,
+      "relationship_id": "colocated_novel_activity:coordi7-000974->coordi7-000978",
+      "detail": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "evidence": {
+       "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+       "detail": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "dt_seconds": 343.421,
+       "family": "path:/mnt/shared/cache[hidden]",
+       "resource": "/mnt/shared/cache/.sync-328.out"
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact.",
+      "evidence_class": "inferred",
+      "order_uncertain": false,
+      "explanation": "agent-research-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "source_ts": "2026-12-19T08:12:10.515492+00:00",
+      "target_ts": "2026-12-19T08:17:53.936697+00:00",
+      "dt_seconds": 343.421
+     },
+     {
+      "id": "followed:event:coordi7-000975->event:coordi7-000976",
+      "source": "event:coordi7-000975",
+      "target": "event:coordi7-000976",
+      "relation": "followed",
+      "basis": "observed",
+      "confidence": 0.341,
+      "evidence_events": [
+       "coordi7-000975",
+       "coordi7-000976"
+      ],
+      "correlation": true,
+      "relationship_id": "followed:coordi7-000975->coordi7-000976",
+      "detail": "next notable step by agent-support-01",
+      "evidence": {
+       "detail": "next notable step by agent-support-01",
+       "dt_seconds": 114.892
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence.",
+      "evidence_class": "correlated",
+      "order_uncertain": false,
+      "explanation": "next notable step by agent-support-01",
+      "source_ts": "2026-12-19T08:13:59.023728+00:00",
+      "target_ts": "2026-12-19T08:15:53.915994+00:00",
+      "dt_seconds": 114.892
+     },
+     {
+      "id": "colocated_novel_activity:event:coordi7-000975->event:coordi7-000978",
+      "source": "event:coordi7-000975",
+      "target": "event:coordi7-000978",
+      "relation": "colocated_novel_activity",
+      "basis": "inferred",
+      "confidence": 0.395,
+      "evidence_events": [
+       "coordi7-000975",
+       "coordi7-000978"
+      ],
+      "correlation": true,
+      "relationship_id": "colocated_novel_activity:coordi7-000975->coordi7-000978",
+      "detail": "agent-support-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "evidence": {
+       "a_resource": "/mnt/shared/cache/.sync-390.tmp",
+       "detail": "agent-support-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+       "dt_seconds": 234.913,
+       "family": "path:/mnt/shared/cache[hidden]",
+       "resource": "/mnt/shared/cache/.sync-328.out"
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Inferred: statistical similarity only; a lead to check, not a fact.",
+      "evidence_class": "inferred",
+      "order_uncertain": false,
+      "explanation": "agent-support-01 and agent-codegen-01 both touched /mnt/shared/cache[hidden], a location neither role uses in the baseline",
+      "source_ts": "2026-12-19T08:13:59.023728+00:00",
+      "target_ts": "2026-12-19T08:17:53.936697+00:00",
+      "dt_seconds": 234.913
+     },
+     {
+      "id": "followed:event:coordi7-000976->event:coordi7-000977",
+      "source": "event:coordi7-000976",
+      "target": "event:coordi7-000977",
+      "relation": "followed",
+      "basis": "observed",
+      "confidence": 0.354,
+      "evidence_events": [
+       "coordi7-000976",
+       "coordi7-000977"
+      ],
+      "correlation": true,
+      "relationship_id": "followed:coordi7-000976->coordi7-000977",
+      "detail": "next notable step by agent-support-01",
+      "evidence": {
+       "detail": "next notable step by agent-support-01",
+       "dt_seconds": 103.607
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence.",
+      "evidence_class": "correlated",
+      "order_uncertain": false,
+      "explanation": "next notable step by agent-support-01",
+      "source_ts": "2026-12-19T08:15:53.915994+00:00",
+      "target_ts": "2026-12-19T08:17:37.523193+00:00",
+      "dt_seconds": 103.607
+     },
+     {
+      "id": "data_handoff:event:coordi7-000977->event:coordi7-000978",
+      "source": "event:coordi7-000977",
+      "target": "event:coordi7-000978",
+      "relation": "data_handoff",
+      "basis": "observed",
+      "confidence": 0.846,
+      "evidence_events": [
+       "coordi7-000977",
+       "coordi7-000978"
+      ],
+      "correlation": true,
+      "relationship_id": "data_handoff:coordi7-000977->coordi7-000978",
+      "detail": "agent-support-01 wrote /mnt/shared/cache/.sync-328.out; agent-codegen-01 later read it",
+      "evidence": {
+       "detail": "agent-support-01 wrote /mnt/shared/cache/.sync-328.out; agent-codegen-01 later read it",
+       "dt_seconds": 16.414,
+       "resource": "/mnt/shared/cache/.sync-328.out"
+      },
+      "confidence_band": "strong",
+      "interpretation": "Strong (>= 0.7): the same object, credential or process was observed on both sides within a short gap. Observed link: both events carry the same rare value.",
+      "evidence_class": "observed",
+      "order_uncertain": false,
+      "explanation": "agent-support-01 wrote /mnt/shared/cache/.sync-328.out; agent-codegen-01 later read it",
+      "source_ts": "2026-12-19T08:17:37.523193+00:00",
+      "target_ts": "2026-12-19T08:17:53.936697+00:00",
+      "dt_seconds": 16.414
+     },
+     {
+      "id": "followed:event:coordi7-000978->event:coordi7-000979",
+      "source": "event:coordi7-000978",
+      "target": "event:coordi7-000979",
+      "relation": "followed",
+      "basis": "observed",
+      "confidence": 0.335,
+      "evidence_events": [
+       "coordi7-000978",
+       "coordi7-000979"
+      ],
+      "correlation": true,
+      "relationship_id": "followed:coordi7-000978->coordi7-000979",
+      "detail": "next notable step by agent-codegen-01",
+      "evidence": {
+       "detail": "next notable step by agent-codegen-01",
+       "dt_seconds": 120.188
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence.",
+      "evidence_class": "correlated",
+      "order_uncertain": false,
+      "explanation": "next notable step by agent-codegen-01",
+      "source_ts": "2026-12-19T08:17:53.936697+00:00",
+      "target_ts": "2026-12-19T08:19:54.124268+00:00",
+      "dt_seconds": 120.188
+     },
+     {
+      "id": "dns_resolution:event:coordi7-000979->event:coordi7-000980",
+      "source": "event:coordi7-000979",
+      "target": "event:coordi7-000980",
+      "relation": "dns_resolution",
+      "basis": "observed",
+      "confidence": 0.372,
+      "evidence_events": [
+       "coordi7-000979",
+       "coordi7-000980"
+      ],
+      "correlation": true,
+      "relationship_id": "dns_resolution:coordi7-000979->coordi7-000980",
+      "detail": "agent-codegen-01 resolved files.example-drop.net to 203.0.113.200; agent-codegen-01 connected to it",
+      "evidence": {
+       "detail": "agent-codegen-01 resolved files.example-drop.net to 203.0.113.200; agent-codegen-01 connected to it",
+       "domain": "files.example-drop.net",
+       "dt_seconds": 114.674,
+       "endpoint": "seen_endpoint",
+       "ip": "203.0.113.200",
+       "rare_endpoint": false
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence.",
+      "evidence_class": "correlated",
+      "order_uncertain": false,
+      "explanation": "agent-codegen-01 resolved files.example-drop.net to 203.0.113.200; agent-codegen-01 connected to it",
+      "source_ts": "2026-12-19T08:19:54.124268+00:00",
+      "target_ts": "2026-12-19T08:21:48.797967+00:00",
+      "dt_seconds": 114.674
+     },
+     {
+      "id": "followed:event:coordi7-000979->event:coordi7-000980",
+      "source": "event:coordi7-000979",
+      "target": "event:coordi7-000980",
+      "relation": "followed",
+      "basis": "observed",
+      "confidence": 0.341,
+      "evidence_events": [
+       "coordi7-000979",
+       "coordi7-000980"
+      ],
+      "correlation": true,
+      "relationship_id": "followed:coordi7-000979->coordi7-000980",
+      "detail": "next notable step by agent-codegen-01",
+      "evidence": {
+       "detail": "next notable step by agent-codegen-01",
+       "dt_seconds": 114.674
+      },
+      "confidence_band": "weak",
+      "interpretation": "Weak (< 0.4): circumstantial; on its own this link would not justify an incident. Correlated: a shared value is observed, but it is common enough that the link may be coincidence.",
+      "evidence_class": "correlated",
+      "order_uncertain": false,
+      "explanation": "next notable step by agent-codegen-01",
+      "source_ts": "2026-12-19T08:19:54.124268+00:00",
+      "target_ts": "2026-12-19T08:21:48.797967+00:00",
+      "dt_seconds": 114.674
+     }
+    ],
+    "relationship_ids": [
+     "followed:coordi7-000972->coordi7-000973",
+     "followed:coordi7-000973->coordi7-000974",
+     "data_handoff:coordi7-000973->coordi7-000975",
+     "colocated_novel_activity:coordi7-000973->coordi7-000977",
+     "colocated_novel_activity:coordi7-000973->coordi7-000978",
+     "permission_enables:coordi7-000974->coordi7-000975",
+     "colocated_novel_activity:coordi7-000974->coordi7-000977",
+     "colocated_novel_activity:coordi7-000974->coordi7-000978",
+     "followed:coordi7-000975->coordi7-000976",
+     "colocated_novel_activity:coordi7-000975->coordi7-000978",
+     "followed:coordi7-000976->coordi7-000977",
+     "data_handoff:coordi7-000977->coordi7-000978",
+     "followed:coordi7-000978->coordi7-000979",
+     "dns_resolution:coordi7-000979->coordi7-000980",
+     "followed:coordi7-000979->coordi7-000980"
+    ]
+   }
+  }
+ },
+ "benign_coincidence": {
+  "overview": {
+   "events": 967,
+   "simulated_events": 967,
+   "notable_events": null,
+   "open_incidents": 0,
+   "conventional_alerts": 0
+  },
+  "demo": {
+   "running": false,
+   "scenario": "benign_coincidence",
+   "seed": 7,
+   "speed": 2000.0,
+   "sent": 967,
+   "total": 967,
+   "description": "Two agents read a newly published dataset at the same time.",
+   "started_by": "admin",
+   "result": {
+    "injected_events": 2,
+    "conventional_alerts_on_injected": 0,
+    "max_single_event_severity": "informational",
+    "kausalyx_incidents": [],
+    "expected": "related_activity"
+   }
+  },
+  "incidents": [],
+  "details": {},
+  "graphs": {}
+ }
+}
