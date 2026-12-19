@@ -4,6 +4,14 @@ These are stated plainly so that nobody mistakes Kausalyx for more than it is. U
 
 ## Detection
 
+**(v0.2, 2026-12-18)** Benchmark v3 held-out test, all synthetic:
+- recall 0.801 (173/216) and FPR 0.095 (64/672);
+- DNS chains 0.40–0.50;
+- audit sweeps and similar fan-out activity flagged in 53–86 % of instances;
+- recall about 0.71 when telemetry is lossy or a collector goes dark.
+
+Detection latency is the attack's own pace: incidents need an impact step, so a 40-minute chain is raised about 40 minutes in. The kxeval-3 test split has now been used, so the next detector change needs a new test split. See [results/v0.2-benchmark-report.md](results/v0.2-benchmark-report.md) and [roadmap-v0.3.md](roadmap-v0.3.md).
+
 1. **The benchmark is independent of the detector code, not of its author.** The generator never imports the detector, and its families, fleets and delivery faults were written separately. But both were written by the same author, so they probably share blind spots. All telemetry is synthetic. Nothing here shows performance against real attackers. See [results/benchmark-report.md](results/benchmark-report.md).
 2. **(2026-12-18)** On the fresh final split the improved detector misses about 1 in 5 chains (recall 0.814) with FPR 0.090; slow chains now reach 0.86 and partial chains are raised with fewer than 3 stages. DNS-based chains remain weak (0.47). The original text follows. **About 1 in 4 coordinated chains is missed** on held-out data (recall 0.775, 95% CI 0.68–0.85). Slow chains are the weakest case (slow_relay recall 0.30), because cross-agent links are only inferred inside a fixed time window. Chains with fewer than 3 kill-chain stages in order are not raised, even when they cross agents.
 3. **(2026-12-18)** Staged rollouts by a credential's owner now raise an incident in 11–15 % of runs (was 73 %), but audit sweeps and dataset refreshes still do in about half. Original: **Benign multi-agent change is often flagged.** Config rollouts raise an incident in 73% of runs, audit sweeps and endpoint bursts in 36%. Kausalyx has no knowledge of change windows, tickets or approved maintenance.

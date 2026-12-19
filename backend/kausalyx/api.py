@@ -363,7 +363,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cfg = EngineConfig.from_dict(body)
         except (TypeError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from None
-        if not (60 <= cfg.window_s <= 86400 and 0 < cfg.min_edge < 1 and 0 < cfg.suspect_score <= 1):
+        if not (60 <= cfg.window_s <= 86400 and 0 < cfg.min_edge < 1 and 0 < cfg.suspect_score <= 1
+                and 0 <= cfg.late_tolerance_s <= 86400):  # bounds index memory kept for late events
             raise HTTPException(400, "values out of range")
         from dataclasses import asdict
         svc().db.set_config("engine", asdict(cfg))

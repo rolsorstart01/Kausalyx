@@ -58,8 +58,21 @@ class Pipeline:
         self.stats = {"accepted": 0, "duplicate": 0, "rejected": 0}
 
     # ----------------------------------------------------------------- ingest
+    @property
+    def timings(self) -> dict[str, float] | None:
+        """Optional stage profiler (wall seconds per stage). None (the default) disables it."""
+        return self.engine.timings
+
+    @timings.setter
+    def timings(self, value: dict[str, float] | None) -> None:
+        self.engine.timings = value
+
     def ingest_raw(self, raw: dict[str, Any], fmt: str = "native", simulated: bool = False) -> IngestResult:
+        tm = self.engine.timings
+        t0 = time.perf_counter() if tm is not None else 0.0
         res = self.normaliser.normalise(raw, fmt, simulated)
+        if tm is not None:
+            tm["normalise"] = tm.get("normalise", 0.0) + time.perf_counter() - t0
         self.stats[res.status] = self.stats.get(res.status, 0) + 1
         if res.event is None:
             return IngestResult(res.status, res.reason)
@@ -77,7 +90,11 @@ class Pipeline:
         se, _rels, cluster = self.engine.ingest(ev)
         out.scored.append(se)
         if cluster is not None:
+            tm = self.engine.timings
+            t0 = time.perf_counter() if tm is not None else 0.0
             inc, created = self._track(cluster)
+            if tm is not None:
+                tm["incident"] = tm.get("incident", 0.0) + time.perf_counter() - t0
             if inc is not None:
                 out.incidents_changed.append(inc)
                 if created:

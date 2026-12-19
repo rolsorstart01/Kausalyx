@@ -193,3 +193,167 @@ def test_reading_a_handed_off_secret_is_not_by_itself_a_downstream_impact(engine
     engine.ingest(ev("etl", "file_write", "/secret/new.key", 7000))
     engine.ingest(ev("rep", "file_read", "/secret/new.key", 7100))
     assert all(c.classification != Classification.SUSPECTED for c in engine.clusters.values())
+
+
+def test_stage_profiler_is_off_by_default_and_behaviour_neutral():
+    """The optional stage profiler (v0.2) must not change detection; it only accumulates wall time."""
+    from kausalyx import simulator
+    from kausalyx.pipeline import Pipeline
+    from kausalyx.training import load_or_train
+
+    plain = Pipeline(load_or_train(), allow_replay=True)
+    assert plain.timings is None
+    prof = Pipeline(load_or_train(), allow_replay=True)
+    prof.timings = {}
+    for raw in sorted(simulator.build("coordinated_relay_credential", seed=3).raw, key=lambda r: r["timestamp"]):
+        plain.ingest_raw(dict(raw), simulated=True)
+        prof.ingest_raw(dict(raw), simulated=True)
+    assert {i: sorted(s.event_ids) for i, s in plain.incidents.items()} == \
+           {i: sorted(s.event_ids) for i, s in prof.incidents.items()}
+    assert plain.incidents
+    assert {"normalise", "score", "relate"} <= set(prof.timings) and all(v >= 0 for v in prof.timings.values())
+
+
+def test_late_event_is_related_within_its_own_time_window(engine):
+    """v0.2: a late arrival is related to partners near its *own* timestamp, not near the newest event seen.
+
+    Before the fix the DNS answer below was outside `latest_ts - window_s` when its connection arrived
+    late, so the dns_resolution link was never formed.
+    """
+    engine.ingest(ev("a", "dns_query", "drop.example.net", 0, cat="dns", resolved=["198.51.100.7"]))
+    for i in range(1, 30):  # time moves on: 1,450 s of activity from another agent
+        engine.ingest(ev("other", "file_read", f"/home/other/n{i % 3}.md", 50 * i))
+    _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.7:443", 30, cat="network", bytes_out=5000))
+    assert any(r.rule == "dns_resolution" for r in rels)
+
+
+def test_incremental_edge_aggregates_match_a_full_pass(engine):
+    """v0.2: rescoring folds in only new edges; the result must equal a from-scratch pass, merges included."""
+    import math
+
+    from kausalyx.correlation import _EdgeAgg
+
+    t = 0
+    for i in range(12):  # a growing hand-off web across agents, with merges of separate clusters
+        f = f"/tmp/x/drop{i % 4}"
+        engine.ingest(ev(f"w{i % 3}", "file_write", f, t))
+        engine.ingest(ev(f"r{i % 5}", "file_read", f, t + 15))
+        engine.ingest(ev(f"r{i % 5}", "net_connect", f"198.51.100.{i % 3 + 2}:443", t + 30, cat="network",
+                         bytes_out=90000))
+        t += 40
+    assert engine.clusters
+    for c in engine.clusters.values():
+        agg = engine._edge_aggregates(c)
+        full = _EdgeAgg(c.edges)
+        c.agg = full
+        engine._edge_aggregates(c)
+        assert agg.n == full.n == len(c.edges)
+        assert agg.miss == full.miss and not math.isnan(agg.miss)  # bit-identical noisy-OR product
+        assert agg.cross_ends == full.cross_ends and agg.impacts == full.impacts
+        assert [r.id for r in agg.identity_cross] == [r.id for r in full.identity_cross]
+
+
+# --- temporal direction (v0.2 review): every directed relationship points forward in event time ---
+
+def _forward(eng, skew):
+    """Relationships whose target happened more than `skew` before their source (process lineage is structural)."""
+    return [r for r in edges(eng).values()
+            if r.rule != "process_lineage" and eng.events[r.b].ts - eng.events[r.a].ts < -skew]
+
+
+def test_late_arrival_links_forward_to_a_later_credential_use(engine):
+    """A late event whose partner happened after it is the source of the link, not its target."""
+    later = ev("b", "auth_login", "svc-api", 1000, cat="auth", credential_id="cred-9")
+    early = ev("a", "auth_login", "svc-api", 200, cat="auth", credential_id="cred-9")
+    engine.ingest(later)                 # arrives first
+    _, rels, _ = engine.ingest(early)    # happened 800 s earlier, delivered late
+    reuse = [r for r in rels if r.rule == "credential_reuse"]
+    assert len(reuse) == 1
+    r = reuse[0]
+    assert (r.a, r.b) == (early.event_id, later.event_id)
+    assert dict(r.evidence)["dt_seconds"] == 800.0
+    assert "seen with a then b" in dict(r.evidence)["detail"]
+
+
+def test_dns_answer_after_the_connection_does_not_explain_it(engine):
+    """A connection that arrives late links to the answer given before it, never to one given after it."""
+    before = ev("a", "dns_query", "drop.example.net", 0, cat="dns", resolved=["198.51.100.9"])
+    after = ev("c", "dns_query", "drop.example.net", 700, cat="dns", resolved=["198.51.100.9"])
+    engine.ingest(before)
+    engine.ingest(after)
+    _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.9:443", 100, cat="network", bytes_out=5000))
+    dns = [r for r in rels if r.rule == "dns_resolution"]
+    assert [r.a for r in dns] == [before.event_id]
+    assert all(dict(r.evidence)["dt_seconds"] > 0 for r in dns)
+
+
+def test_only_a_future_dns_answer_gives_no_link(engine):
+    engine.ingest(ev("c", "dns_query", "late.example.net", 700, cat="dns", resolved=["198.51.100.10"]))
+    _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.10:443", 100, cat="network", bytes_out=5000))
+    assert not [r for r in rels if r.rule == "dns_resolution"]
+
+
+def test_dns_answer_within_clock_skew_still_links(engine):
+    """Hosts disagree by up to skew_s: an answer stamped 20 s after the connection still counts."""
+    engine.ingest(ev("a", "dns_query", "skew.example.net", 120, cat="dns", resolved=["198.51.100.11"]))
+    _, rels, _ = engine.ingest(ev("b", "net_connect", "198.51.100.11:443", 100, cat="network", bytes_out=5000))
+    assert [r for r in rels if r.rule == "dns_resolution"]
+
+
+def test_late_step_follows_its_predecessor_in_event_time(engine):
+    """'followed' links a late step to the agent's previous step by event time, not by arrival."""
+    s1 = ev("a", "file_read", "/secret/1.key", 100)
+    s3 = ev("a", "file_read", "/secret/3.key", 500)
+    s2 = ev("a", "file_read", "/secret/2.key", 300)
+    for e in (s1, s3, s2):              # s2 is delivered last
+        engine.ingest(e)
+    into_s2 = [r for r in edges(engine).values() if r.rule == "followed" and r.b == s2.event_id]
+    assert [r.a for r in into_s2] == [s1.event_id]
+    assert not _forward(engine, engine.cfg.skew_s)
+
+
+def test_shared_resource_edges_point_from_earlier_to_later(engine):
+    first = ev("a", "file_read", "/secret/shared.db", 100)
+    second = ev("b", "file_read", "/secret/shared.db", 400)
+    engine.ingest(second)
+    engine.ingest(first)                # late
+    shared = [r for r in edges(engine).values() if r.rule in ("shared_resource", "shared_endpoint")]
+    assert shared and all((r.a, r.b) == (first.event_id, second.event_id) for r in shared)
+
+
+@pytest.mark.parametrize("scenario", ["coordinated_relay_credential", "coordinated_relay_file",
+                                      "coordinated_relay_permission", "benign_coincidence"])
+@pytest.mark.parametrize("seed", [1, 2])
+def test_mixed_order_duplicates_and_skew_never_give_backward_edges(scenario, seed):
+    """Shuffled delivery (up to 15 min late), duplicates and ±20 s host clock skew.
+
+    No relationship may point backwards in event time beyond skew_s, and late delivery must not cost the
+    coordinated scenarios their incident.
+    """
+    import random
+
+    from kausalyx import simulator
+    from kausalyx.pipeline import Pipeline
+    from kausalyx.training import load_or_train
+
+    rng = random.Random(f"{scenario}:{seed}")
+    raws = [dict(r) for r in simulator.build(scenario, seed=seed).raw]
+    skew = {}
+    for r in raws:
+        off = skew.setdefault(r.get("host_id", ""), rng.uniform(-20, 20))
+        t = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")) + timedelta(seconds=off)
+        r["timestamp"] = t.isoformat()
+    delivery = []
+    for r in raws:
+        at = datetime.fromisoformat(r["timestamp"]).timestamp()
+        delay = rng.uniform(0, 900) if rng.random() < 0.3 else 0.0
+        delivery.append((at + delay, rng.random(), r))
+        if rng.random() < 0.1:                       # duplicate delivery
+            delivery.append((at + delay + rng.uniform(0, 60), rng.random(), dict(r)))
+    p = Pipeline(load_or_train(), allow_replay=True)
+    for _, _, r in sorted(delivery, key=lambda x: (x[0], x[1])):
+        p.ingest_raw(dict(r), simulated=True)
+    assert p.stats.get("duplicate", 0) > 0 or len(delivery) == len(raws)
+    assert not _forward(p.engine, p.engine.cfg.skew_s)
+    if scenario.startswith("coordinated"):
+        assert p.incidents
