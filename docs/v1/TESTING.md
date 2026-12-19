@@ -44,7 +44,7 @@ A passing CI run does not prove that native collection works on Windows or macOS
 | Docker hardening | Locally and in CI | All checks pass |
 | Performance profile | `python tools/perf_profile.py` | See [PERFORMANCE.md](PERFORMANCE.md). Found and fixed the WebSocket shutdown stall. |
 | Detection | kxeval-4 dev, val and one held-out test run | See [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) |
-| Post-freeze identity | Dev re-run at the shipped detector hash `9b2d9b5659ebca48` | 300 of 300 runs identical to the frozen run |
+| Post-freeze identity | Dev re-run at the shipped detector hash `c3680a9a6e463b22` | 300 of 300 runs identical to the frozen run |
 
 ## Not tested
 

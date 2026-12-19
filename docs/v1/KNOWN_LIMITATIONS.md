@@ -6,7 +6,7 @@ Stated plainly so that nobody mistakes Kausalyx for more than it is. This replac
 
 1. **All detection figures are on synthetic telemetry.** One author wrote the benchmark world, the scenarios, the detector and the protocol, so they probably share blind spots. Nothing here measures performance against real attackers or real agent fleets.
 2. **The kxeval-4 test split is consumed.** It was run once for the frozen v1 detector and must not be described as held out again. The kxeval-3 test split was consumed in v0.2. Any detector change after v1 needs a new, unseen test split.
-3. The shipped code has detector hash `9b2d9b5659ebca48`; the held-out run was of `693f5d3afbde9b32`. Dev predictions are identical between the two (300/300), and the code changes between them do not touch detection, but val and test were not re-run.
+3. The shipped code has detector hash `c3680a9a6e463b22`; the held-out run was of `693f5d3afbde9b32`. Dev predictions are identical between the two (300/300), and the code changes between them do not touch detection, but val and test were not re-run.
 
 ## Detection (held-out kxeval-4 test, synthetic)
 

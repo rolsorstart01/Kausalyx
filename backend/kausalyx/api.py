@@ -615,7 +615,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     continue
                 if get not in done:
                     get.cancel()
-                    if time.time() < expires:  # keep-alive; an expired token is closed at the top of the loop
+                    # keep-alive only when the 15 s tick ended the wait. When the token's expiry ended it, loop: the
+                    # top closes the socket, or waits out the rest if the timer woke early (Windows timers can fire
+                    # ~15 ms early; a ping sent then kept an expired session open, seen in the Windows CI run)
+                    if left > 15.0:
                         await socket.send_text(json.dumps({"type": "ping", "seq": svc().hub.seq}))
                     continue
                 await socket.send_text(json.dumps(get.result(), default=str))
