@@ -1,0 +1,46 @@
+# docker compose up --build   (needs a .env: copy .env.example and set KX_JWT_SECRET and KX_INGEST_TOKEN)
+# The app container gets no Docker socket, no added capabilities, a read-only root filesystem and runs as
+# uid 10001. Only /data (a named volume) and /tmp (tmpfs) are writable.
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  restart: unless-stopped
+
+services:
+  kausalyx:
+    <<: *hardening
+    build: .
+    ports: ["127.0.0.1:${KX_PORT:-8000}:8000"]
+    env_file: [{path: .env, required: false}]
+    environment:
+      # Fail at `compose up` with a clear message instead of starting with a throwaway secret.
+      KX_JWT_SECRET: ${KX_JWT_SECRET:?set KX_JWT_SECRET (32+ chars) in .env}
+      KX_DB_PATH: /data/kausalyx.db
+      KX_SMTP_HOST: mailpit
+      KX_SMTP_PORT: "1025"
+      # Analyst model on the host (Ollama or any OpenAI-compatible server); unreachable = deterministic analyst.
+      KX_OLLAMA_URL: ${KX_OLLAMA_URL_DOCKER:-http://host.docker.internal:11434}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["kx-data:/data"]
+    tmpfs: ["/tmp:size=64m"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 20s
+    depends_on:
+      mailpit: {condition: service_started}
+
+  # Local test inbox: email notifications land here, nothing leaves the machine. UI on :8025.
+  mailpit:
+    <<: *hardening
+    image: axllent/mailpit:latest
+    ports: ["127.0.0.1:${KX_MAILPIT_PORT:-8025}:8025"]
+    tmpfs: ["/tmp:size=16m"]
+
+volumes:
+  kx-data:

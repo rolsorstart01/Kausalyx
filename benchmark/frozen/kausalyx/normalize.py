@@ -1,0 +1,170 @@
+"""Normalisation: many source formats in, one `Event` out.
+
+Responsibilities: per-source adapters, validation, UTC timestamps, duplicate
+detection, signature verification and per-collector sequence-gap detection
+(missing telemetry). The correlation engine only ever sees `Event`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from pydantic import ValidationError
+
+from . import integrity
+from .schema import Category, Event, Integrity
+
+Adapter = Callable[[dict[str, Any]], dict[str, Any]]
+
+MAX_FUTURE_SKEW_S = 300.0
+DEDUP_MEMORY = 50_000
+
+
+def _parse_ts(v: Any) -> datetime:
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    if isinstance(v, (int, float)):
+        # Docker reports nanoseconds; accept s, ms, ns.
+        x = float(v)
+        if x > 1e17:
+            x /= 1e9
+        elif x > 1e12:
+            x /= 1e3
+        return datetime.fromtimestamp(x, tz=timezone.utc)
+    if isinstance(v, str):
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    raise ValueError(f"unsupported timestamp {v!r}")
+
+
+def native_adapter(raw: dict[str, Any]) -> dict[str, Any]:
+    """Kausalyx native format (simulator and audit-hook collector)."""
+    return {k: v for k, v in raw.items() if k != integrity.SIGNATURE_FIELD}
+
+
+def docker_adapter(raw: dict[str, Any]) -> dict[str, Any]:
+    """`docker events --format '{{json .}}'` container lifecycle records."""
+    actor = raw.get("Actor", {}) or {}
+    attrs = actor.get("Attributes", {}) or {}
+    cid = str(actor.get("ID", "unknown"))[:12]
+    return {
+        "event_id": f"docker-{cid}-{raw.get('timeNano', raw.get('time'))}-{raw.get('Action')}",
+        "timestamp": raw.get("timeNano", raw.get("time")),
+        "agent_id": attrs.get("kausalyx.agent", "unattributed"),
+        "workload_id": attrs.get("name", cid),
+        "sandbox_id": attrs.get("kausalyx.sandbox", cid),
+        "host_id": attrs.get("kausalyx.host", "docker-host"),
+        "category": "container",
+        "event_type": f"container_{raw.get('Action', 'unknown')}".split(":")[0][:64],
+        "resource": attrs.get("image", ""),
+        "action": str(raw.get("Action", "unknown")).split(":")[0][:64],
+        "expected_policy": "unspecified",
+        "observed": f"container {raw.get('Action')} image={attrs.get('image', '?')}",
+        "source": "docker-events",
+        "metadata": {"container_id": cid},
+    }
+
+
+ADAPTERS: dict[str, Adapter] = {"native": native_adapter, "docker": docker_adapter}
+
+
+@dataclass
+class NormaliseResult:
+    event: Event | None
+    status: str  # accepted | duplicate | rejected
+    reason: str = ""
+    derived: list[Event] = field(default_factory=list)  # e.g. telemetry-gap meta events
+
+
+class Normaliser:
+    def __init__(self, collector_keys: dict[str, bytes] | None = None, allow_replay: bool = False):
+        self.collector_keys = collector_keys or {}
+        self.allow_replay = allow_replay
+        self._seen_ids: OrderedDict[str, None] = OrderedDict()
+        self._seen_hashes: OrderedDict[str, None] = OrderedDict()
+        self._last_seq: dict[str, int] = {}
+
+    def _remember(self, store: OrderedDict[str, None], key: str) -> None:
+        store[key] = None
+        if len(store) > DEDUP_MEMORY:
+            store.popitem(last=False)
+
+    def normalise(self, raw: dict[str, Any], fmt: str = "native", simulated: bool = False) -> NormaliseResult:
+        adapter = ADAPTERS.get(fmt)
+        if adapter is None:
+            return NormaliseResult(None, "rejected", f"unknown format {fmt}")
+        if not isinstance(raw, dict):
+            return NormaliseResult(None, "rejected", "event must be an object")
+        try:
+            data = adapter(raw)
+            data["timestamp"] = _parse_ts(data.get("timestamp"))
+            data.setdefault("event_id", f"evt-{uuid.uuid4().hex[:16]}")
+            data.setdefault("metadata", {})
+            data.pop("integrity", None)  # never trusted from the wire
+            data.pop("simulated", None)
+        except (ValueError, TypeError, AttributeError) as exc:
+            return NormaliseResult(None, "rejected", f"adapter: {exc}")
+
+        source = str(data.get("source", ""))
+        key = self.collector_keys.get(source)
+        if key is not None:
+            state = Integrity.VERIFIED if integrity.verify(raw, key) else Integrity.INVALID
+        else:
+            state = Integrity.UNSIGNED
+
+        try:
+            event = Event(**data, integrity=state, simulated=simulated)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            return NormaliseResult(None, "rejected", f"{'.'.join(map(str, first['loc']))}: {first['msg']}")
+
+        if not self.allow_replay:
+            skew = event.ts - datetime.now(timezone.utc).timestamp()
+            if skew > MAX_FUTURE_SKEW_S:
+                return NormaliseResult(None, "rejected", f"timestamp {skew:.0f}s in the future")
+
+        if event.event_id in self._seen_ids:
+            return NormaliseResult(None, "duplicate", "event_id already ingested")
+        h = integrity.content_hash(data | {"timestamp": event.timestamp.isoformat()})
+        if h in self._seen_hashes:
+            return NormaliseResult(None, "duplicate", "identical content already ingested")
+        self._remember(self._seen_ids, event.event_id)
+        self._remember(self._seen_hashes, h)
+
+        derived = self._sequence_check(event, simulated)
+        return NormaliseResult(event, "accepted", derived=derived)
+
+    def _sequence_check(self, event: Event, simulated: bool) -> list[Event]:
+        """Collectors number their events; a jump means telemetry was lost."""
+        seq = event.metadata.get("seq")
+        instance = event.metadata.get("collector_instance")
+        if not isinstance(seq, int) or not instance:
+            return []
+        stream = f"{event.source}/{instance}"
+        last = self._last_seq.get(stream)
+        self._last_seq[stream] = max(seq, last or seq)
+        if last is None or seq <= last + 1:
+            return []
+        missing = seq - last - 1
+        return [
+            Event(
+                event_id=f"gap-{uuid.uuid4().hex[:12]}",
+                timestamp=event.timestamp,
+                agent_id=event.agent_id,
+                workload_id=event.workload_id,
+                sandbox_id=event.sandbox_id,
+                host_id=event.host_id,
+                category=Category.COLLECTOR,
+                event_type="telemetry_gap",
+                resource=stream,
+                action="gap_detected",
+                observed=f"{missing} event(s) missing between seq {last} and {seq}",
+                source="kausalyx-normaliser",
+                metadata={"missing": missing, "from_seq": last, "to_seq": seq, "stream": stream},
+                simulated=simulated,
+            )
+        ]

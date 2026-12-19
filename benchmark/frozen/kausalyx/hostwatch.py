@@ -1,0 +1,310 @@
+"""hostwatch: an out-of-process runtime collector for agent processes on one host (psutil based).
+
+    python -m kausalyx.hostwatch --agent research=python:research_agent.py --watch /srv/agents \
+        --config /etc/agent-sandbox.yaml --url http://127.0.0.1:8000
+
+Unlike the audit-hook collector (kausalyx.collector), this runs as its own process, so an agent cannot
+silence it from inside. It polls the OS and reports, for the process trees of the agents it is told about:
+
+  observed      process start/exit with parent and ancestry, outbound TCP/UDP connections per process,
+                file create/modify/delete under watched directories, content changes of sandbox config
+                files, container lifecycle (only if the `docker` CLI can reach a daemon), its own heartbeat.
+  not observed  DNS lookups (no portable unprivileged source), file *reads* (polling cannot see them),
+                anything shorter-lived than the poll interval, processes outside the configured agent trees,
+                connections of processes the collector's user is not allowed to inspect.
+
+The heartbeat carries this capability manifest, so the UI states what this collector can and cannot see
+instead of implying coverage. Events are sequenced per collector instance (gaps become `telemetry_gap`)
+and HMAC-signed when KX_HOSTWATCH_KEY is set. Polling is a deliberate trade-off: no kernel module, no
+privileges, but short events can be missed. Use eBPF/auditd/ETW for production-grade host coverage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import itertools
+import json
+import os
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from . import integrity
+
+SOURCE = "hostwatch"
+CAPABILITIES = {
+    "process_start": "observed (polling; processes shorter than the interval can be missed)",
+    "process_ancestry": "observed (parent chain up to 4 levels)",
+    "net_connect": "observed (per-process sockets; needs permission to inspect the process)",
+    "file_write": "observed under watched directories (create/modify/delete by snapshot diff)",
+    "file_read": "not observed (polling cannot see reads; use the audit-hook collector in-process)",
+    "dns_query": "not observed (no portable unprivileged DNS source)",
+    "sandbox_config_change": "observed for listed config files (content hash)",
+    "container_lifecycle": "observed only when the docker CLI can reach a daemon",
+}
+
+
+class AgentMatcher:
+    """`name=pattern`: a process whose name or command line contains pattern is the root of that agent."""
+
+    def __init__(self, specs: list[str]):
+        self.rules = [tuple(s.split("=", 1)) for s in specs]
+
+    def root_agent(self, p: psutil.Process) -> str | None:
+        try:
+            text = f"{p.name()} {' '.join(p.cmdline())}"
+        except (psutil.Error, OSError):
+            return None
+        return next((name for name, pat in self.rules if pat in text), None)
+
+
+class HostWatch:
+    def __init__(self, agents: list[str], watch: list[str], configs: list[str], emit, key: bytes | None,
+                 host_id: str | None = None, interval: float = 1.0, heartbeat_s: float = 15.0):
+        self.matcher, self.emit_raw, self.key = AgentMatcher(agents), emit, key
+        self.watch, self.configs = [Path(w) for w in watch], [Path(c) for c in configs]
+        self.host = host_id or socket.gethostname()
+        self.instance = f"{SOURCE}@{self.host}:{os.getpid()}"
+        self.seq = itertools.count(1)
+        self.interval, self.heartbeat_s = interval, heartbeat_s
+        self.owner: dict[int, str] = {}            # pid -> agent name for every process in an agent tree
+        self.conns: set[tuple[int, str]] = set()
+        self.files = self._snapshot()
+        self.hashes = {c: self._hash(c) for c in self.configs}
+        self.counts = {"events": 0, "errors": 0, "polls": 0}
+        self.lock = threading.Lock()
+        self._scan(initial=True)
+
+    # ------------------------------------------------------------------ emit
+    def emit(self, agent: str, category: str, event_type: str, resource: str, action: str,
+             observed: str, **meta: Any) -> None:
+        with self.lock:
+            raw = {"event_id": f"hw-{uuid.uuid4().hex[:16]}", "timestamp": datetime.now(timezone.utc).isoformat(),
+                   "agent_id": agent, "workload_id": f"wl-{agent}", "sandbox_id": f"sbx-{agent}",
+                   "host_id": self.host, "category": category, "event_type": event_type,
+                   "resource": resource[:1000], "action": action, "observed": observed[:1000],
+                   "source": SOURCE, "expected_policy": "unspecified",
+                   "metadata": {**meta, "collector_instance": self.instance, "seq": next(self.seq)}}
+            if self.key:
+                raw[integrity.SIGNATURE_FIELD] = integrity.sign(raw, self.key)
+            self.counts["events"] += 1
+        self.emit_raw(raw)
+
+    # ------------------------------------------------------------------ processes
+    def _ancestry(self, p: psutil.Process) -> list[str]:
+        out = []
+        try:
+            for a in p.parents()[:4]:
+                out.append(f"{a.pid}:{a.name()}")
+        except (psutil.Error, OSError):
+            pass
+        return out
+
+    def _scan(self, initial: bool = False) -> None:
+        alive: dict[int, psutil.Process] = {p.pid: p for p in psutil.process_iter()}
+        for pid, p in alive.items():
+            if pid in self.owner:
+                continue
+            agent = self.matcher.root_agent(p)
+            if agent is None:
+                try:
+                    agent = self.owner.get(p.ppid())
+                except (psutil.Error, OSError):
+                    continue
+            if agent is None:
+                continue
+            self.owner[pid] = agent
+            if initial:
+                continue
+            try:
+                cmd = " ".join(p.cmdline()) or p.name()
+                self.emit(agent, "process", "process_start", cmd, "exec", f"new process {pid} ({p.name()})",
+                          pid=pid, ppid=p.ppid(), ancestry=self._ancestry(p), user=p.username())
+            except (psutil.Error, OSError):
+                self.counts["errors"] += 1
+        for pid in [x for x in self.owner if x not in alive]:
+            agent = self.owner.pop(pid)
+            self.emit(agent, "process", "process_exit", str(pid), "exit", f"process {pid} exited", pid=pid)
+        self._connections(alive)
+
+    def _connections(self, alive: dict[int, psutil.Process]) -> None:
+        for pid, agent in list(self.owner.items()):
+            p = alive.get(pid)
+            if p is None:
+                continue
+            try:
+                conns = p.net_connections(kind="inet")
+            except (psutil.Error, OSError):
+                continue  # not permitted for this process: stated in CAPABILITIES
+            for c in conns:
+                if not c.raddr:
+                    continue
+                remote = f"{c.raddr.ip}:{c.raddr.port}"
+                if (pid, remote) in self.conns:
+                    continue
+                self.conns.add((pid, remote))
+                self.emit(agent, "network", "net_connect", remote, "connect", f"process {pid} connected to {remote}",
+                          pid=pid, status=c.status, proto="tcp" if c.type == socket.SOCK_STREAM else "udp")
+
+    # ------------------------------------------------------------------ files and config
+    def _snapshot(self) -> dict[str, tuple[float, int]]:
+        snap: dict[str, tuple[float, int]] = {}
+        for root in self.watch:
+            for dirpath, _dirs, files in os.walk(root):
+                for f in files:
+                    full = os.path.join(dirpath, f)
+                    try:
+                        st = os.stat(full)
+                        snap[full] = (st.st_mtime, st.st_size)
+                    except OSError:
+                        pass
+        return snap
+
+    def _files(self) -> None:
+        now = self._snapshot()
+        for path, sig in now.items():
+            if self.files.get(path) != sig:
+                kind = "file_create" if path not in self.files else "file_write"
+                self.emit(self._owner_of(path), "file", kind, path, "write", f"{kind.replace('_', ' ')} {path}",
+                          size=sig[1], attribution="directory")
+        for path in self.files.keys() - now.keys():
+            self.emit(self._owner_of(path), "file", "file_delete", path, "delete", f"deleted {path}",
+                      attribution="directory")
+        self.files = now
+
+    def _owner_of(self, path: str) -> str:
+        # shortcut: a polled diff cannot tell which process wrote a file; attribute by agent name in the path,
+        # else to the host. Upgrade to fanotify/ETW if per-process file attribution is needed.
+        names = {a for a, _ in self.matcher.rules}
+        return next((a for a in names if f"{os.sep}{a}" in path or f"/{a}" in path), f"host:{self.host}")
+
+    @staticmethod
+    def _hash(path: Path) -> str | None:
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return None
+
+    def _config(self) -> None:
+        for c in self.configs:
+            h = self._hash(c)
+            if h != self.hashes.get(c):
+                self.emit(f"host:{self.host}", "policy", "sandbox_config_change", str(c), "modify",
+                          f"sandbox config {c} changed", before=self.hashes.get(c), after=h)
+                self.hashes[c] = h
+
+    # ------------------------------------------------------------------ containers
+    def docker_events(self, stop: threading.Event) -> None:
+        exe = shutil.which("docker")
+        if not exe:
+            return
+        proc = subprocess.Popen([exe, "events", "--format", "{{json .}}", "--filter", "type=container"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        for line in proc.stdout or []:
+            if stop.is_set():
+                break
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            name = d.get("Actor", {}).get("Attributes", {}).get("name", d.get("id", "?")[:12])
+            action = str(d.get("Action", d.get("status", "?")))  # e.g. "exec_start: sh -c ..." -> exec_start
+            verb = action.split(":")[0].strip()[:40] or "unknown"
+            self.emit(f"container:{name}"[:128], "container", f"container_{verb}", name, verb,
+                      f"container {name}: {action}",
+                      image=d.get("Actor", {}).get("Attributes", {}).get("image"))
+        proc.terminate()
+
+    # ------------------------------------------------------------------ loop
+    def heartbeat(self) -> None:
+        self.emit(f"collector:{SOURCE}-{self.host}"[:128], "collector", "collector_heartbeat", self.instance, "heartbeat",
+                  f"{SOURCE} alive, watching {len(self.owner)} agent processes",
+                  capabilities=CAPABILITIES, counters=dict(self.counts), heartbeat_s=self.heartbeat_s,
+                  agents=sorted(set(self.owner.values())))
+
+    def poll(self) -> None:
+        self.counts["polls"] += 1
+        for step in (self._scan, self._files, self._config):
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - one failing source must not stop the others; counted
+                self.counts["errors"] += 1
+
+    def run(self, stop: threading.Event, duration: float | None = None) -> None:
+        threading.Thread(target=self.docker_events, args=(stop,), daemon=True).start()
+        end = time.time() + duration if duration else None
+        next_beat = 0.0
+        while not stop.is_set() and (end is None or time.time() < end):
+            if time.time() >= next_beat:
+                self.heartbeat()
+                next_beat = time.time() + self.heartbeat_s
+            self.poll()
+            stop.wait(self.interval)
+
+
+def http_emitter(url: str, token: str, batch: int = 50):
+    """Buffer and POST to /api/ingest. A failed POST keeps the events for the next attempt (bounded)."""
+    buf: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        if not buf:
+            return
+        req = urllib.request.Request(f"{url.rstrip('/')}/api/ingest", method="POST",
+                                     data=json.dumps({"events": buf[:500]}).encode(),
+                                     headers={"content-type": "application/json", "x-kausalyx-ingest-token": token})
+        try:
+            urllib.request.urlopen(req, timeout=10).read()
+            del buf[:500]
+        except OSError:
+            del buf[:-5000]  # keep at most 5000 pending; the dropped ones show up as a seq gap
+
+    def emit(raw: dict[str, Any]) -> None:
+        buf.append(raw)
+        if len(buf) >= batch or raw["event_type"] == "collector_heartbeat":
+            flush()
+    emit.flush = flush  # type: ignore[attr-defined]
+    return emit
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--agent", action="append", default=[], help="name=substring of process name/cmdline")
+    ap.add_argument("--watch", action="append", default=[], help="directory to watch for file changes")
+    ap.add_argument("--config", action="append", default=[], help="sandbox config file to hash")
+    ap.add_argument("--url", help="Kausalyx server; otherwise events are printed as JSON lines")
+    ap.add_argument("--interval", type=float, default=1.0)
+    ap.add_argument("--duration", type=float, help="stop after this many seconds")
+    a = ap.parse_args()
+    if not a.agent:
+        ap.error("at least one --agent is required: hostwatch only reports on configured agent process trees")
+    key = os.getenv("KX_HOSTWATCH_KEY", "").encode() or None
+    if a.url:
+        token = os.getenv("KX_INGEST_TOKEN")
+        if not token:
+            ap.error("KX_INGEST_TOKEN must be set to post to a server")
+        emit = http_emitter(a.url, token)
+    else:
+        def emit(raw: dict[str, Any]) -> None:
+            print(json.dumps(raw), flush=True)
+    stop = threading.Event()
+    try:
+        HostWatch(a.agent, a.watch, a.config, emit, key, interval=a.interval).run(stop, a.duration)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        getattr(emit, "flush", lambda: None)()
+
+
+if __name__ == "__main__":
+    main()
