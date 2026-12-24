@@ -58,6 +58,8 @@ class Settings:
         None if not os.getenv("KX_REQUIRE_SIGNATURES") else os.getenv("KX_REQUIRE_SIGNATURES") == "1"))
     security_warnings: list[str] = field(default_factory=list)
     ingest_rate_per_min: int = field(default_factory=lambda: int(os.getenv("KX_INGEST_RATE_PER_MIN", "600")))
+    # language-model analyst calls per user per minute (only counted when KX_ANALYST_MODEL is set)
+    analyst_rate_per_min: int = field(default_factory=lambda: int(os.getenv("KX_ANALYST_RATE_PER_MIN", "20")))
     # v1: live events older than this are refused (0 disables); request bodies above this size get 413.
     max_event_age_s: float = field(default_factory=lambda: float(os.getenv("KX_MAX_EVENT_AGE_S", str(7 * 86400))))
     max_body_bytes: int = field(default_factory=lambda: int(os.getenv("KX_MAX_BODY_BYTES", str(8 * 1024 * 1024))))

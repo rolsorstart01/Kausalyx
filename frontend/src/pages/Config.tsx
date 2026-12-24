@@ -3,10 +3,10 @@ import { api, epoch, type ConfigData, type Destination, type Role } from '../api
 import { can, useAction, useApp, useFetch } from '../hooks'
 import { ErrorNote, Panel } from '../components/ui'
 
-type Tab = 'sources' | 'policies' | 'rules' | 'windows' | 'notifications' | 'users' | 'audit'
+type Tab = 'sources' | 'policies' | 'rules' | 'windows' | 'notifications' | 'users' | 'audit' | 'account'
 const TABS: [Tab, string][] = [
   ['sources', 'Event sources'], ['policies', 'Sandbox policies'], ['rules', 'Detection rules'], ['windows', 'Correlation windows'],
-  ['notifications', 'Notification destinations'], ['users', 'User permissions'], ['audit', 'Audit log'],
+  ['notifications', 'Notification destinations'], ['users', 'User permissions'], ['audit', 'Audit log'], ['account', 'Your account'],
 ]
 
 export function Config() {
@@ -32,6 +32,7 @@ export function Config() {
       {cfg && tab === 'notifications' && <Destinations cfg={cfg} admin={admin} onSaved={reload} />}
       {admin && tab === 'users' && <Users self={user.username} />}
       {admin && tab === 'audit' && <Audit />}
+      {tab === 'account' && <Account />}
     </div>
   )
 }
@@ -123,6 +124,10 @@ interface UserRow { username: string; role: Role; email: string | null; created_
 function Users({ self }: { self: string }) {
   const { data, reload } = useFetch<UserRow[]>('/users')
   const { busy, error, run } = useAction()
+  const remove = (name: string) => {
+    if (!window.confirm(`Permanently delete the account "${name}"? This cannot be undone. Audit log entries keep the user name.`)) return
+    void run(async () => { await api.del(`/users/${encodeURIComponent(name)}`); reload() })
+  }
   const [form, setForm] = useState({ username: '', role: 'viewer' as Role, password: '', email: '' })
   const add = (e: FormEvent) => { e.preventDefault(); void run(async () => { await api.post('/users', { ...form, email: form.email || null }); setForm({ username: '', role: 'viewer', password: '', email: '' }); reload() }) }
   return (
@@ -130,7 +135,7 @@ function Users({ self }: { self: string }) {
       <ErrorNote error={error} />
       <Panel title="Users" pad={false}>
         <table className="data">
-          <thead><tr><th>User</th><th>Role</th><th>Email</th><th>Created</th></tr></thead>
+          <thead><tr><th>User</th><th>Role</th><th>Email</th><th>Created</th><th></th></tr></thead>
           <tbody>{data?.map((u) => (
             <tr key={u.username}>
               <td className="mono">{u.username}</td>
@@ -139,6 +144,7 @@ function Users({ self }: { self: string }) {
                 <option>viewer</option><option>analyst</option><option>admin</option></select></td>
               <td className="muted">{u.email ?? '—'}</td>
               <td className="muted">{epoch(u.created_at)}</td>
+              <td>{u.username !== self && <button className="btn sm danger" type="button" disabled={busy} onClick={() => remove(u.username)}>Delete</button>}</td>
             </tr>
           ))}</tbody>
         </table>
@@ -152,6 +158,40 @@ function Users({ self }: { self: string }) {
           <button className="btn primary" type="submit" disabled={busy}>Add</button>
         </form>
         <p className="faint">Viewers read; analysts triage, notify and request isolation; admins approve isolation, confirm incidents and change configuration.</p>
+      </Panel>
+    </div>
+  )
+}
+
+function Account() {
+  const { user, logout } = useApp()
+  const { busy, error, run } = useAction()
+  const [pw, setPw] = useState('')
+  const download = () => void run(async () => {
+    const text = await api.text('/auth/me/export')
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+    const a = document.createElement('a')
+    a.href = url; a.download = `kausalyx-account-${user.username}.json`; a.click()
+    URL.revokeObjectURL(url)
+  })
+  const erase = (e: FormEvent) => {
+    e.preventDefault()
+    if (!window.confirm('Permanently delete your account? This cannot be undone.')) return
+    void run(async () => { await api.post('/auth/me/delete', { password: pw }); logout() })
+  }
+  return (
+    <div className="grid">
+      <ErrorNote error={error} />
+      <Panel title="Download your data">
+        <p className="faint">A JSON file with your account details and the audit, status-change, assignment and isolation records that name you.</p>
+        <button className="btn" type="button" disabled={busy} onClick={download}>Download my data</button>
+      </Panel>
+      <Panel title="Delete your account">
+        <p className="faint">Removes your account, e-mail address and password hash, and clears incident assignments. Entries in the append-only audit log keep your user name as the security record of actions taken. The last admin account cannot be deleted.</p>
+        <form className="filters" style={{ padding: 0, border: 0 }} onSubmit={erase}>
+          <input className="input" type="password" placeholder="confirm with your password" value={pw} onChange={(e) => setPw(e.target.value)} required aria-label="Password" autoComplete="current-password" />
+          <button className="btn danger" type="submit" disabled={busy || !pw}>Delete my account</button>
+        </form>
       </Panel>
     </div>
   )

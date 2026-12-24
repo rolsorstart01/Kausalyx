@@ -160,6 +160,7 @@ export const api = {
   get: <T>(p: string) => request<T>('GET', p),
   post: <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {}),
   put: <T>(p: string, b: unknown) => request<T>('PUT', p, b),
+  del: <T>(p: string) => request<T>('DELETE', p),
   text: (p: string) => request<string>('GET', p, undefined, true),
   /** Every incident: /incidents returns at most 5,000 per page, so page until a short page arrives. */
   allIncidents: async (): Promise<IncidentSummary[]> => {

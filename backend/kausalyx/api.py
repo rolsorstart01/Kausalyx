@@ -94,6 +94,10 @@ class UserBody(BaseModel):
     email: str | None = Field(default=None, max_length=200)
 
 
+class DeleteSelfBody(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
 class Destination(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{2,32}$")
     channel: Literal["inapp", "email", "webhook"]
@@ -212,7 +216,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                              "Referrer-Policy": "no-referrer",
                              "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
                                                         "connect-src 'self' ws: wss:; img-src 'self' data:; "
-                                                        "frame-ancestors 'none'; base-uri 'self'"})
+                                                        "object-src 'none'; form-action 'self'; "
+                                                        "frame-ancestors 'none'; base-uri 'self'",
+                             # browsers ignore HSTS over plain HTTP, so local http://127.0.0.1 use is unaffected;
+                             # behind an HTTPS proxy it keeps browsers on HTTPS for a year
+                             "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+                             "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+                             "Cross-Origin-Opener-Policy": "same-origin"})
         return resp
 
     def svc() -> Service:
@@ -240,6 +250,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     r_viewer, r_analyst, r_admin = need("viewer"), need("analyst"), need("admin")
     failures: dict[str, deque[float]] = defaultdict(deque)
     ingest_hits: dict[str, deque[float]] = defaultdict(deque)
+    analyst_hits: dict[str, deque[float]] = defaultdict(deque)
+    # user name -> time.monotonic() of its erasure; live WebSocket sessions opened before that close themselves
+    erased_at: dict[str, float] = {}
+
+    def analyst_quota(username: str) -> None:
+        """Per-user limit on language-model calls (analyst runs and technical reports). The deterministic
+        fallback is cheap and is not limited. In-memory, so it resets on restart and is per process."""
+        if not settings.analyst_model:
+            return
+        hits = rate_window(analyst_hits, username)
+        if len(hits) >= settings.analyst_rate_per_min:
+            raise HTTPException(429, "analyst rate limit reached; wait a minute (KX_ANALYST_RATE_PER_MIN)")
+        hits.append(time.time())
 
 
     # -------------------------------------------------------------- auth
@@ -347,6 +370,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/incidents/{iid}/analyst")
     async def analyst(iid: str, u: dict[str, Any] = Depends(r_analyst)) -> dict[str, Any]:
         _found(svc()._inc, iid)
+        analyst_quota(u["username"])
         out = await asyncio.to_thread(svc().analyst, iid)
         svc().db.audit(u["username"], "analyst_run", iid, {"provider": out["provider"], "status": out["status"]})
         return out
@@ -360,6 +384,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s.db.audit(u["username"], f"report_{kind}", iid)
         if kind == "executive":
             return executive_report(inc, recon)
+        analyst_quota(u["username"])
         return technical_report(inc, recon, await asyncio.to_thread(s.analyst, iid))
 
     # -------------------------------------------------------------- response actions
@@ -531,6 +556,68 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         svc().db.audit(u["username"], "user_role", name, {"role": role})
         return {"ok": True}
 
+    # ---------------------------------------------------------- account data export and erasure
+    # Hidden from the OpenAPI document so docs/v1/openapi.json stays in step until it is regenerated
+    # (python -m kausalyx.admin openapi --out ../docs/v1/openapi.json).
+    def _account_export(name: str) -> dict[str, Any]:
+        db = svc().db
+        acct = db.one("SELECT username, role, email, created_at FROM users WHERE username=?", (name,))
+        if not acct:
+            raise HTTPException(404, "unknown user")
+        return {
+            "exported_at": time.time(), "format": "kausalyx-account-export/1", "account": acct,
+            "audit_entries": db.all("SELECT seq, ts, actor, action, target, detail FROM audit_log "
+                                    "WHERE actor=? OR target=? ORDER BY seq", (name, name)),
+            "status_changes": db.all("SELECT incident_id, from_status, to_status, at, note "
+                                     "FROM incident_status_history WHERE actor=? ORDER BY id", (name,)),
+            "assigned_incidents": db.all("SELECT id, status, updated_at FROM incidents WHERE assignee=?", (name,)),
+            "isolation_requests": db.all("SELECT * FROM isolation_requests WHERE requested_by=? OR decided_by=? "
+                                         "ORDER BY requested_at", (name, name)),
+        }
+
+    def _erase_account(name: str, actor: str) -> dict[str, Any]:
+        """Hard-delete the account row (password hash, e-mail, role) and clear incident assignments. Entries in
+        the append-only audit log and status history keep the user name, because they are the security record
+        of who did what; that retention is stated in the privacy policy."""
+        db = svc().db
+        with db.lock:
+            row = db.one("SELECT role FROM users WHERE username=?", (name,))
+            if not row:
+                raise HTTPException(404, "unknown user")
+            if row["role"] == "admin" and (db.one("SELECT COUNT(*) n FROM users WHERE role='admin'") or {}).get("n", 0) <= 1:
+                raise HTTPException(409, "the last admin account cannot be deleted; create another admin first")
+            db.execute("DELETE FROM users WHERE username=?", (name,))
+            db.execute("UPDATE incidents SET assignee=NULL WHERE assignee=?", (name,))
+            db.audit(actor, "user_deleted", name, {"role": row["role"]})
+            erased_at[name] = time.monotonic()
+        return {"ok": True, "deleted": name}
+
+    @app.get("/api/auth/me/export", include_in_schema=False)
+    def export_me(u: dict[str, Any] = Depends(r_viewer)) -> JSONResponse:
+        svc().db.audit(u["username"], "account_export", u["username"])
+        return JSONResponse(_account_export(u["username"]),
+                            headers={"Content-Disposition": 'attachment; filename="kausalyx-account.json"',
+                                     "Cache-Control": "no-store"})
+
+    @app.post("/api/auth/me/delete", include_in_schema=False)
+    def delete_me(body: DeleteSelfBody, u: dict[str, Any] = Depends(r_viewer)) -> dict[str, Any]:
+        row = svc().db.one("SELECT pw_hash FROM users WHERE username=?", (u["username"],))
+        if not row or not auth.check_password(body.password, row["pw_hash"]):
+            raise HTTPException(403, "password is incorrect")
+        return _erase_account(u["username"], u["username"])
+
+    @app.get("/api/users/{name}/export", include_in_schema=False)
+    def export_user(name: str, u: dict[str, Any] = Depends(r_admin)) -> JSONResponse:
+        out = _account_export(name)
+        svc().db.audit(u["username"], "account_export", name)
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/users/{name}", include_in_schema=False)
+    def delete_user(name: str, u: dict[str, Any] = Depends(r_admin)) -> dict[str, Any]:
+        if name == u["username"]:
+            raise HTTPException(409, "use Configuration > Your account to delete your own account")
+        return _erase_account(name, u["username"])
+
     @app.get("/api/audit")
     def audit(_: Any = Depends(r_admin), limit: int = Query(default=200, le=2000)) -> dict[str, Any]:
         ok, broken = svc().db.verify_audit_chain()
@@ -579,6 +666,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if not isinstance(first, dict) or not isinstance(first.get("token"), str):
                 raise ValueError("first message must be {\"token\": \"...\"}")
             claims = auth.decode_token(first["token"], settings.jwt_secret)
+            authed_at = time.monotonic()  # taken before the lookup, so an erasure racing it still counts
             if not svc().db.one("SELECT 1 FROM users WHERE username=?", (claims.get("sub"),)):
                 raise ValueError("user no longer exists")
         except Exception:  # noqa: BLE001 - timeout, bad JSON or bad token all end the same way
@@ -594,6 +682,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # tells the client where the stream starts; after a reconnect it reloads state from the REST API
             await socket.send_text(json.dumps({"type": "hello", "seq": svc().hub.seq}))
             while True:
+                if erased_at.get(claims.get("sub"), -1.0) >= authed_at:
+                    await socket.close(code=4401, reason="account deleted")
+                    return
                 left = expires - time.time()
                 if left <= 0:
                     await socket.close(code=4401, reason="token expired; sign in again")
@@ -621,6 +712,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if left > 15.0:
                         await socket.send_text(json.dumps({"type": "ping", "seq": svc().hub.seq}))
                     continue
+                if erased_at.get(claims.get("sub"), -1.0) >= authed_at:  # deleted while waiting: send nothing more
+                    await socket.close(code=4401, reason="account deleted")
+                    return
                 await socket.send_text(json.dumps(get.result(), default=str))
         except (WebSocketDisconnect, RuntimeError):
             pass
