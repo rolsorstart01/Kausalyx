@@ -212,7 +212,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                              "Referrer-Policy": "no-referrer",
                              "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
                                                         "connect-src 'self' ws: wss:; img-src 'self' data:; "
-                                                        "frame-ancestors 'none'; base-uri 'self'"})
+                                                        "object-src 'none'; form-action 'self'; "
+                                                        "frame-ancestors 'none'; base-uri 'self'",
+                             # browsers ignore HSTS over plain HTTP, so local http://127.0.0.1 use is unaffected;
+                             # behind an HTTPS proxy it keeps browsers on HTTPS for a year
+                             "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+                             "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+                             "Cross-Origin-Opener-Policy": "same-origin"})
         return resp
 
     def svc() -> Service:
@@ -240,6 +246,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     r_viewer, r_analyst, r_admin = need("viewer"), need("analyst"), need("admin")
     failures: dict[str, deque[float]] = defaultdict(deque)
     ingest_hits: dict[str, deque[float]] = defaultdict(deque)
+    analyst_hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def analyst_quota(username: str) -> None:
+        """Per-user limit on language-model calls (analyst runs and technical reports). The deterministic
+        fallback is cheap and is not limited. In-memory, so it resets on restart and is per process."""
+        if not settings.analyst_model:
+            return
+        hits = rate_window(analyst_hits, username)
+        if len(hits) >= settings.analyst_rate_per_min:
+            raise HTTPException(429, "analyst rate limit reached; wait a minute (KX_ANALYST_RATE_PER_MIN)")
+        hits.append(time.time())
 
 
     # -------------------------------------------------------------- auth
@@ -347,6 +364,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/incidents/{iid}/analyst")
     async def analyst(iid: str, u: dict[str, Any] = Depends(r_analyst)) -> dict[str, Any]:
         _found(svc()._inc, iid)
+        analyst_quota(u["username"])
         out = await asyncio.to_thread(svc().analyst, iid)
         svc().db.audit(u["username"], "analyst_run", iid, {"provider": out["provider"], "status": out["status"]})
         return out
@@ -360,6 +378,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s.db.audit(u["username"], f"report_{kind}", iid)
         if kind == "executive":
             return executive_report(inc, recon)
+        analyst_quota(u["username"])
         return technical_report(inc, recon, await asyncio.to_thread(s.analyst, iid))
 
     # -------------------------------------------------------------- response actions
