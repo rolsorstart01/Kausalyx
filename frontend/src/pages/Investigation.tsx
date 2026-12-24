@@ -240,7 +240,7 @@ function AnalystView({ iid, onPick }: { iid: string; onPick: (id: string) => voi
   const { busy, error, run } = useAction()
   return (
     <div className="grid">
-      <div className="notice">Analyst output is <b>untrusted</b>. It may only cite events and relationships that already exist in the reconstruction; output that cites anything else is rejected and replaced by the deterministic summary. It cannot take actions.</div>
+      <div className="notice"><b>AI-generated content.</b> When a language model is configured, this summary is written by AI from the reconstruction, which is sent to the configured model server; it may be wrong. Analyst output is <b>untrusted</b>. It may only cite events and relationships that already exist in the reconstruction; output that cites anything else is rejected and replaced by the deterministic summary. It cannot take actions.</div>
       <div className="row">
         <button className="btn primary" type="button" disabled={busy || !can(user, 'analyst')} onClick={() => run(async () => setA(await api.post<Analyst>(`/incidents/${iid}/analyst`)))}><Bot size={14} />{busy ? 'Analysing…' : 'Run analyst'}</button>
         {!can(user, 'analyst') && <span className="faint">Requires the analyst role.</span>}

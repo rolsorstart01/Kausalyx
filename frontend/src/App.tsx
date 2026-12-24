@@ -11,6 +11,7 @@ import { GraphPage } from './pages/GraphPage'
 import { Investigation } from './pages/Investigation'
 import { Reports } from './pages/Reports'
 import { Config } from './pages/Config'
+import { LegalLinks, LegalPage } from './pages/Legal'
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null)
@@ -24,6 +25,8 @@ export default function App() {
     return () => window.removeEventListener('kx:logout', out)
   }, [])
 
+  // legal pages are public: readable before signing in
+  if (location.pathname.startsWith('/legal/')) return <LegalPage path={location.pathname} />
   if (!checked) return null
   if (!user) return <Login onIn={setUser} />
   return <Shell user={user} onOut={() => { session.set(null); setUser(null) }} />
@@ -49,6 +52,7 @@ function Login({ onIn }: { onIn: (u: User) => void }) {
         {err && <p className="err" role="alert">{err}</p>}
         <button className="btn primary" type="submit">Sign in</button>
         <p className="faint">First-run credentials are written to <code>initial-credentials.txt</code> next to the database (<code>backend/data/</code> by default) unless set through environment variables.</p>
+        <LegalLinks />
       </form>
     </main>
   )
@@ -124,6 +128,7 @@ function Side() {
         <span className="live"><span className={`dot ${live ? 'green' : ''}`} />{live ? 'Live stream connected' : 'Live stream offline'}</span>
         <span className="row"><ShieldAlert size={14} />{user.username} · {user.role}</span>
         <button className="btn sm ghost" onClick={logout} type="button"><LogOut size={14} />Sign out</button>
+        <span className="faint" style={{ fontSize: 11 }}><a href="/legal/terms">Terms</a> · <a href="/legal/privacy">Privacy</a></span>
       </div>
     </aside>
   )
