@@ -1,4 +1,6 @@
 """Account data export and erasure, and the response security headers."""
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -64,3 +66,19 @@ def test_admin_deletes_other_user_but_not_self_or_last_admin(client):
     assert client.get("/api/users/analyst/export", headers=a).status_code == 200
     assert client.delete("/api/users/analyst", headers=a).status_code == 200
     assert client.delete("/api/users/analyst", headers=a).status_code == 404
+
+
+def test_deleting_an_account_closes_its_live_stream(client):
+    from starlette.websockets import WebSocketDisconnect
+    a = _auth(client, "admin")
+    token = _auth(client, "viewer")["authorization"][7:]
+    ws_route = next(r.endpoint for r in client.app.routes if getattr(r, "path", "") == "/api/ws")
+    svc = next(c.cell_contents for c in ws_route.__closure__ if getattr(c.cell_contents, "__name__", "") == "svc")
+    with client.websocket_connect("/api/ws") as ws:
+        ws.send_text(json.dumps({"token": token}))
+        assert json.loads(ws.receive_text())["type"] == "hello"
+        assert client.delete("/api/users/viewer", headers=a).status_code == 200
+        svc().hub.publish({"type": "probe"})  # the next update must not reach the deleted account
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+        assert closed.value.code == 4401

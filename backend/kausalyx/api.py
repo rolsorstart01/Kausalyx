@@ -251,6 +251,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     failures: dict[str, deque[float]] = defaultdict(deque)
     ingest_hits: dict[str, deque[float]] = defaultdict(deque)
     analyst_hits: dict[str, deque[float]] = defaultdict(deque)
+    # user name -> time.monotonic() of its erasure; live WebSocket sessions opened before that close themselves
+    erased_at: dict[str, float] = {}
 
     def analyst_quota(username: str) -> None:
         """Per-user limit on language-model calls (analyst runs and technical reports). The deterministic
@@ -587,6 +589,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             db.execute("DELETE FROM users WHERE username=?", (name,))
             db.execute("UPDATE incidents SET assignee=NULL WHERE assignee=?", (name,))
             db.audit(actor, "user_deleted", name, {"role": row["role"]})
+            erased_at[name] = time.monotonic()
         return {"ok": True, "deleted": name}
 
     @app.get("/api/auth/me/export", include_in_schema=False)
@@ -663,6 +666,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if not isinstance(first, dict) or not isinstance(first.get("token"), str):
                 raise ValueError("first message must be {\"token\": \"...\"}")
             claims = auth.decode_token(first["token"], settings.jwt_secret)
+            authed_at = time.monotonic()  # taken before the lookup, so an erasure racing it still counts
             if not svc().db.one("SELECT 1 FROM users WHERE username=?", (claims.get("sub"),)):
                 raise ValueError("user no longer exists")
         except Exception:  # noqa: BLE001 - timeout, bad JSON or bad token all end the same way
@@ -678,6 +682,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # tells the client where the stream starts; after a reconnect it reloads state from the REST API
             await socket.send_text(json.dumps({"type": "hello", "seq": svc().hub.seq}))
             while True:
+                if erased_at.get(claims.get("sub"), -1.0) >= authed_at:
+                    await socket.close(code=4401, reason="account deleted")
+                    return
                 left = expires - time.time()
                 if left <= 0:
                     await socket.close(code=4401, reason="token expired; sign in again")
@@ -705,6 +712,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if left > 15.0:
                         await socket.send_text(json.dumps({"type": "ping", "seq": svc().hub.seq}))
                     continue
+                if erased_at.get(claims.get("sub"), -1.0) >= authed_at:  # deleted while waiting: send nothing more
+                    await socket.close(code=4401, reason="account deleted")
+                    return
                 await socket.send_text(json.dumps(get.result(), default=str))
         except (WebSocketDisconnect, RuntimeError):
             pass
