@@ -94,6 +94,10 @@ class UserBody(BaseModel):
     email: str | None = Field(default=None, max_length=200)
 
 
+class DeleteSelfBody(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
 class Destination(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{2,32}$")
     channel: Literal["inapp", "email", "webhook"]
@@ -549,6 +553,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         svc().db.execute("UPDATE users SET role=? WHERE username=?", (role, name))
         svc().db.audit(u["username"], "user_role", name, {"role": role})
         return {"ok": True}
+
+    # ---------------------------------------------------------- account data export and erasure
+    # Hidden from the OpenAPI document so docs/v1/openapi.json stays in step until it is regenerated
+    # (python -m kausalyx.admin openapi --out ../docs/v1/openapi.json).
+    def _account_export(name: str) -> dict[str, Any]:
+        db = svc().db
+        acct = db.one("SELECT username, role, email, created_at FROM users WHERE username=?", (name,))
+        if not acct:
+            raise HTTPException(404, "unknown user")
+        return {
+            "exported_at": time.time(), "format": "kausalyx-account-export/1", "account": acct,
+            "audit_entries": db.all("SELECT seq, ts, actor, action, target, detail FROM audit_log "
+                                    "WHERE actor=? OR target=? ORDER BY seq", (name, name)),
+            "status_changes": db.all("SELECT incident_id, from_status, to_status, at, note "
+                                     "FROM incident_status_history WHERE actor=? ORDER BY id", (name,)),
+            "assigned_incidents": db.all("SELECT id, status, updated_at FROM incidents WHERE assignee=?", (name,)),
+            "isolation_requests": db.all("SELECT * FROM isolation_requests WHERE requested_by=? OR decided_by=? "
+                                         "ORDER BY requested_at", (name, name)),
+        }
+
+    def _erase_account(name: str, actor: str) -> dict[str, Any]:
+        """Hard-delete the account row (password hash, e-mail, role) and clear incident assignments. Entries in
+        the append-only audit log and status history keep the user name, because they are the security record
+        of who did what; that retention is stated in the privacy policy."""
+        db = svc().db
+        with db.lock:
+            row = db.one("SELECT role FROM users WHERE username=?", (name,))
+            if not row:
+                raise HTTPException(404, "unknown user")
+            if row["role"] == "admin" and (db.one("SELECT COUNT(*) n FROM users WHERE role='admin'") or {}).get("n", 0) <= 1:
+                raise HTTPException(409, "the last admin account cannot be deleted; create another admin first")
+            db.execute("DELETE FROM users WHERE username=?", (name,))
+            db.execute("UPDATE incidents SET assignee=NULL WHERE assignee=?", (name,))
+            db.audit(actor, "user_deleted", name, {"role": row["role"]})
+        return {"ok": True, "deleted": name}
+
+    @app.get("/api/auth/me/export", include_in_schema=False)
+    def export_me(u: dict[str, Any] = Depends(r_viewer)) -> JSONResponse:
+        svc().db.audit(u["username"], "account_export", u["username"])
+        return JSONResponse(_account_export(u["username"]),
+                            headers={"Content-Disposition": 'attachment; filename="kausalyx-account.json"',
+                                     "Cache-Control": "no-store"})
+
+    @app.post("/api/auth/me/delete", include_in_schema=False)
+    def delete_me(body: DeleteSelfBody, u: dict[str, Any] = Depends(r_viewer)) -> dict[str, Any]:
+        row = svc().db.one("SELECT pw_hash FROM users WHERE username=?", (u["username"],))
+        if not row or not auth.check_password(body.password, row["pw_hash"]):
+            raise HTTPException(403, "password is incorrect")
+        return _erase_account(u["username"], u["username"])
+
+    @app.get("/api/users/{name}/export", include_in_schema=False)
+    def export_user(name: str, u: dict[str, Any] = Depends(r_admin)) -> JSONResponse:
+        out = _account_export(name)
+        svc().db.audit(u["username"], "account_export", name)
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/users/{name}", include_in_schema=False)
+    def delete_user(name: str, u: dict[str, Any] = Depends(r_admin)) -> dict[str, Any]:
+        if name == u["username"]:
+            raise HTTPException(409, "use Configuration > Your account to delete your own account")
+        return _erase_account(name, u["username"])
 
     @app.get("/api/audit")
     def audit(_: Any = Depends(r_admin), limit: int = Query(default=200, le=2000)) -> dict[str, Any]:
